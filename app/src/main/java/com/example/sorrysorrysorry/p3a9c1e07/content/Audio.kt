@@ -110,6 +110,11 @@ internal class Audio(private val street: Entity, root: Entity) {
                 Sound.CHECKPOINT -> playFlat("chime", 0.8f)
                 Sound.CLATTER -> play("clatter", at = playerAt)
                 Sound.SQUEAK -> play("squeak", voice, here)
+                Sound.REV -> play("vroom", at = playerAt)
+                Sound.LAUNCH -> {
+                    play("thwack", at = playerAt)
+                    playFlat("launch", 0.9f)
+                }
                 Sound.WIN -> playFlat("win", 0.8f)
                 Sound.LOSE -> playFlat("lose", 0.8f)
             }
@@ -136,6 +141,7 @@ internal class Audio(private val street: Entity, root: Entity) {
         Kind.GRANDMA -> "grandma" + Random.nextInt(3)
         Kind.COMMUTER -> "commuter" + Random.nextInt(3)
         Kind.CART -> "squeak"
+        Kind.DAD -> "dad" + Random.nextInt(3)
     }
 
     /** Music: base always, drums with 1+ grudges, lead with 2+, faster at 3. */
@@ -172,7 +178,7 @@ internal class Audio(private val street: Entity, root: Entity) {
 
     private companion object {
         val NAMES = listOf(
-            "boing", "splash", "choir", "whoosh", "thwack", "warn", "swish", "giggle", "rant", "click", "win", "lose", "honk", "chime", "clatter", "squeak",
+            "boing", "splash", "choir", "whoosh", "thwack", "warn", "swish", "giggle", "rant", "click", "win", "lose", "honk", "chime", "clatter", "squeak", "vroom", "launch", "dad0", "dad1", "dad2",
             "grandma0", "grandma1", "grandma2", "commuter0", "commuter1", "commuter2",
             "music_base", "music_drums", "music_lead",
         )

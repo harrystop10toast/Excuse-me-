@@ -5,6 +5,7 @@ import com.example.sorrysorrysorry.p3a9c1e07.game.CityMap
 import com.example.sorrysorrysorry.p3a9c1e07.game.Game
 import com.example.sorrysorrysorry.p3a9c1e07.game.Obstacles
 import com.example.sorrysorrysorry.p3a9c1e07.game.Phase
+import com.example.sorrysorrysorry.p3a9c1e07.game.Scene
 import com.example.sorrysorrysorry.p3a9c1e07.game.Traffic
 import com.pico.spatial.core.ecs.Entity
 import com.pico.spatial.core.ecs.ModelComponent
@@ -35,9 +36,9 @@ private val X_AXIS = Vector3(1f, 0f, 0f)
  * buildings, a park, trees and lamps, road-closed barriers at the edges, cars, and the green route
  * guidance (a beam over the next checkpoint and an arrow on the ground at your feet).
  */
-internal class City(private val street: Entity) {
+internal class City(private val street: Entity, private val overlay: Entity) {
     private val carViews = ArrayList<Pair<Mover, UnlitMaterial>>()
-    private val carColours = IntArray(Traffic.MAX_CARS) { -1 }
+    private val carColours = IntArray(Traffic.MAX_CARS + 1) { -1 }
     private val brakeLights = ArrayList<Entity>()
     private val beacon = Mover()
     private val pin = Mover()
@@ -59,6 +60,9 @@ internal class City(private val street: Entity) {
         buildProps()
         yield()
         buildMarket()
+        yield()
+        buildPark(CityMap.park, Random(21))
+        buildBunting()
         yield()
         baker.bake(street)
         buildBarriers()
@@ -119,8 +123,6 @@ internal class City(private val street: Entity) {
     // ---------- Blocks ----------
 
     private fun buildLot(lot: CityMap.Lot, rnd: Random) {
-        val isPark = lot.x0 < -20f && lot.x1 > -10f && lot.z1 > -40f && lot.z0 < -50f
-        if (isPark) return buildPark(lot, rnd)
         val outer = lot.x0 <= CityMap.MIN_X || lot.x1 >= CityMap.MAX_X || lot.z0 <= CityMap.MIN_Z || lot.z1 >= CityMap.MAX_Z
         val alongX = (lot.x1 - lot.x0) >= (lot.z1 - lot.z0)
         val length = if (alongX) lot.x1 - lot.x0 else lot.z1 - lot.z0
@@ -243,20 +245,114 @@ internal class City(private val street: Entity) {
         Obstacles.circle(x + 1.45f, z + 0.1f, 0.32f)
     }
 
+    /** A walk-through park: paths, a duck pond, benches, flower beds, a swing and a picnic. */
     private fun buildPark(lot: CityMap.Lot, rnd: Random) {
-        street.addChild(solid(box(lot.x1 - lot.x0, 0.03f, lot.z1 - lot.z0), GRASS, lot.cx, 0.005f, lot.cz).entity)
-        // A low fence with a gap for the gate at the north-west corner.
-        val fence = material(Color4(0.95f, 0.95f, 0.92f, 1f))
-        street.addChild(shaped(box(lot.x1 - lot.x0, 0.6f, 0.08f), fence, Vector3(lot.cx, 0.3f, lot.z0), null, null).entity)
-        street.addChild(shaped(box(lot.x1 - lot.x0 - 3f, 0.6f, 0.08f), fence, Vector3(lot.cx + 1.5f, 0.3f, lot.z1), null, null).entity)
-        street.addChild(shaped(box(0.08f, 0.6f, lot.z1 - lot.z0), fence, Vector3(lot.x1, 0.3f, lot.cz), null, null).entity)
-        street.addChild(shaped(box(0.08f, 0.6f, lot.z1 - lot.z0), fence, Vector3(lot.x0, 0.3f, lot.cz), null, null).entity)
-        for (i in 0 until 7) {
-            buildTree(lot.x0 + 2f + rnd.nextFloat() * (lot.x1 - lot.x0 - 4f), lot.z0 + 2f + rnd.nextFloat() * (lot.z1 - lot.z0 - 4f), rnd)
+        baker.box(lot.cx, 0.012f, lot.cz, lot.x1 - lot.x0, 0.024f, lot.z1 - lot.z0, GRASS)
+        val sand = Color4(0.87f, 0.77f, 0.58f, 1f)
+        baker.box(lot.cx, 0.028f, lot.cz, 2.6f, 0.01f, lot.z1 - lot.z0, sand)
+        // White picket fence with a gate at each end of the path.
+        val white = Color4(0.95f, 0.95f, 0.92f, 1f)
+        fun picket(x0: Float, z0: Float, x1: Float, z1: Float) {
+            val len = sqrt((x1 - x0) * (x1 - x0) + (z1 - z0) * (z1 - z0))
+            val n = (len / 0.45f).toInt()
+            for (i in 0..n) baker.box(x0 + (x1 - x0) * i / n, 0.36f, z0 + (z1 - z0) * i / n, 0.09f, 0.72f, 0.09f, white)
+            baker.box((x0 + x1) / 2f, 0.52f, (z0 + z1) / 2f, if (z0 == z1) len else 0.05f, 0.07f, if (z0 == z1) 0.05f else len, white)
+            Obstacles.line(x0, z0, x1, z1, 0.14f)
         }
-        // A fountain in the middle.
-        street.addChild(solid(cylinder(0.5f, 2f), Color4(0.8f, 0.8f, 0.85f, 1f), lot.cx, 0.25f, lot.cz).entity)
-        street.addChild(solid(cylinder(0.05f, 1.8f), Color4(0.45f, 0.75f, 1f, 1f), lot.cx, 0.52f, lot.cz).entity)
+        for (z in listOf(lot.z0, lot.z1)) {
+            picket(lot.x0, z, lot.cx - 1.8f, z)
+            picket(lot.cx + 1.8f, z, lot.x1, z)
+            // Gate arch.
+            val green = Color4(0.2f, 0.45f, 0.3f, 1f)
+            for (s in listOf(-1.8f, 1.8f)) baker.box(lot.cx + s, 1.25f, z, 0.16f, 2.5f, 0.16f, green)
+            baker.box(lot.cx, 2.55f, z, 3.8f, 0.22f, 0.18f, green, bottom = true)
+            for (k in -3..3) baker.blob(lot.cx + k * 0.5f, 2.74f, z, 0.17f, if (k % 2 == 0) Color4(0.95f, 0.5f, 0.65f, 1f) else LEAF)
+        }
+        picket(lot.x0, lot.z0, lot.x0, lot.z1)
+        picket(lot.x1, lot.z0, lot.x1, lot.z1)
+        // Duck pond with a stone rim and three ducks.
+        val px = lot.cx - 4f
+        val pz = lot.cz - 1f
+        baker.cylinder(px, 0f, pz, 0.14f, 2.4f, Color4(0.72f, 0.72f, 0.76f, 1f), sides = 18)
+        baker.cylinder(px, 0.02f, pz, 0.13f, 2.15f, Color4(0.36f, 0.66f, 0.92f, 1f), sides = 18)
+        for ((dx, dz) in listOf(-0.7f to 0.3f, 0.4f to -0.8f, 0.9f to 0.6f)) {
+            val yellow = Color4(1f, 0.85f, 0.25f, 1f)
+            baker.blob(px + dx, 0.24f, pz + dz, 0.2f, yellow, squash = 0.7f)
+            baker.blob(px + dx + 0.16f, 0.42f, pz + dz, 0.11f, yellow)
+            baker.box(px + dx + 0.3f, 0.4f, pz + dz, 0.1f, 0.04f, 0.08f, Color4(0.95f, 0.5f, 0.1f, 1f))
+        }
+        Obstacles.circle(px, pz, 2.4f)
+        // Benches along the path.
+        for (z in listOf(lot.z0 + 3.5f, lot.cz + 0.5f, lot.z1 - 3.5f)) {
+            val bx = lot.cx + 1.9f
+            baker.box(bx, 0.46f, z, 0.45f, 0.07f, 1.5f, WOOD)
+            baker.box(bx + 0.22f, 0.8f, z, 0.08f, 0.4f, 1.5f, WOOD)
+            for (s in listOf(-0.65f, 0.65f)) baker.box(bx, 0.22f, z + s, 0.4f, 0.44f, 0.08f, IRON)
+            baker.shadow(bx, z, 0.45f, 0.9f)
+            Obstacles.line(bx + 0.05f, z - 0.65f, bx + 0.05f, z + 0.65f, 0.28f)
+        }
+        // Swing set.
+        val sx = lot.cx + 5.2f
+        val sz = lot.cz - 3f
+        val red = Color4(0.9f, 0.28f, 0.25f, 1f)
+        for (dx in listOf(-1.5f, 1.5f)) {
+            baker.box(sx + dx, 1.2f, sz, 0.12f, 2.4f, 0.12f, red)
+            Obstacles.circle(sx + dx, sz, 0.14f)
+        }
+        baker.box(sx, 2.42f, sz, 3.2f, 0.12f, 0.12f, red, bottom = true)
+        for (dx in listOf(-0.6f, 0.6f)) {
+            for (s in listOf(-0.2f, 0.2f)) baker.box(sx + dx + s, 1.45f, sz, 0.02f, 1.9f, 0.02f, IRON)
+            baker.box(sx + dx, 0.5f, sz, 0.45f, 0.06f, 0.22f, WOOD)
+        }
+        // Picnic blanket somebody abandoned.
+        for (i in 0 until 6) for (j in 0 until 4) {
+            baker.box(lot.cx + 3.6f + i * 0.35f, 0.035f, lot.cz + 3.4f + j * 0.35f, 0.35f, 0.012f, 0.35f, if ((i + j) % 2 == 0) red else white)
+        }
+        baker.box(lot.cx + 4.4f, 0.17f, lot.cz + 4f, 0.45f, 0.26f, 0.32f, WOOD)
+        baker.blob(lot.cx + 5f, 0.14f, lot.cz + 3.7f, 0.1f, red)
+        // Flower beds and trees.
+        val blooms = listOf(Color4(0.95f, 0.4f, 0.55f, 1f), Color4(1f, 0.83f, 0.3f, 1f), Color4(0.73f, 0.45f, 0.85f, 1f))
+        for ((k, z) in listOf(lot.z0 + 6f, lot.z1 - 6f).withIndex()) {
+            val bx = lot.cx - 2.4f
+            baker.box(bx, 0.08f, z, 1.0f, 0.16f, 2.2f, Color4(0.5f, 0.33f, 0.2f, 1f))
+            for (i in 0 until 14) baker.blob(bx - 0.3f + (i % 3) * 0.3f, 0.26f, z - 0.9f + (i / 3) * 0.42f, 0.1f, blooms[(i + k) % 3], rings = 3, sides = 6)
+            Obstacles.line(bx, z - 0.8f, bx, z + 0.8f, 0.55f)
+        }
+        for ((dx, dz) in listOf(-7f to -6f, -6.5f to 5.5f, 6.5f to 6f, 6.8f to -6.8f, 4.5f to 0.5f, -3.5f to 7f)) {
+            buildTree(lot.cx + dx, lot.cz + dz, rnd)
+        }
+    }
+
+    /** Strings of flags and glowing lanterns over the market, for the evening. */
+    private fun buildBunting() {
+        val m = CityMap.market
+        val flags = listOf(PALETTE[0], PALETTE[1], PALETTE[2], PALETTE[3], PALETTE[4])
+        for (x in listOf(m.x0 + 0.2f, m.x1 - 0.2f)) for (z in listOf(m.z0 + 0.2f, m.z1 - 0.2f)) {
+            baker.box(x, 2f, z, 0.14f, 4f, 0.14f, IRON)
+            Obstacles.circle(x, z, 0.14f)
+        }
+        for (z in listOf(m.z0 + 0.2f, m.cz, m.z1 - 0.2f)) {
+            var x = m.x0 + 0.5f
+            var i = 0
+            while (x < m.x1 - 0.3f) {
+                val sag = 0.5f * sin((x - m.x0) / (m.x1 - m.x0) * PI.toFloat())
+                val y = 3.95f - sag
+                baker.box(x, y, z, 0.62f, 0.03f, 0.03f, IRON, bottom = true)
+                if (i % 4 == 2) {
+                    baker.blob(x, y - 0.3f, z, 0.17f, Color4(1f, 0.78f, 0.35f, 1f), squash = 1.25f)
+                    baker.box(x, y - 0.08f, z, 0.06f, 0.1f, 0.06f, IRON, bottom = true)
+                } else {
+                    val c = flags[i % flags.size]
+                    val a = Vector3(x - 0.2f, y, z)
+                    val b = Vector3(x + 0.2f, y, z)
+                    val tip = Vector3(x, y - 0.42f, z)
+                    baker.tri(a, b, tip, c, 0f, 0f, 1f)
+                    baker.tri(a, tip, b, c, 0f, 0f, -1f)
+                }
+                x += 0.62f
+                i++
+            }
+        }
     }
 
     // ---------- Street furniture ----------
@@ -373,8 +469,9 @@ internal class City(private val street: Entity) {
         val wheel = cylinder(0.25f, 0.34f)
         val tyre = material(Color4(0.1f, 0.1f, 0.12f, 1f))
         val brake = material(Color4(1f, 0.15f, 0.2f, 1f))
-        repeat(Traffic.MAX_CARS) {
-            val body = uniqueMaterial(PALETTE[0])
+        repeat(Traffic.MAX_CARS + 1) { index ->
+            val reckless = index == Traffic.MAX_CARS
+            val body = uniqueMaterial(if (reckless) Color4(0.13f, 0.11f, 0.16f, 1f) else PALETTE[0])
             val car = Mover()
             val e = car.entity
             e.addChild(shaped(box(1.9f, 0.6f, 4.0f), body, Vector3(0f, 0.6f, 0f), null, null).entity)
@@ -388,6 +485,17 @@ internal class City(private val street: Entity) {
                 val b = shaped(box(0.35f, 0.15f, 0.06f), brake, Vector3(sx, 0.72f, -2.02f), null, null).entity
                 e.addChild(b)
                 brakeLights.add(b)
+            }
+            if (reckless) {
+                // Flame stickers, a silly spoiler and a roof scoop: unmistakably trouble.
+                val flame = material(Color4(1f, 0.45f, 0.05f, 1f))
+                val hot = material(Color4(1f, 0.85f, 0.15f, 1f))
+                for (side in listOf(-0.96f, 0.96f)) for (k in 0 until 4) {
+                    e.addChild(shaped(box(0.02f, 0.32f - k * 0.06f, 0.42f), if (k % 2 == 0) flame else hot, Vector3(side, 0.62f, 1.6f - k * 0.5f), Quat(X_AXIS, -0.35f), null).entity)
+                }
+                e.addChild(shaped(box(2.1f, 0.1f, 0.45f), flame, Vector3(0f, 1.3f, -1.9f), null, null).entity)
+                for (sx in listOf(-0.7f, 0.7f)) e.addChild(shaped(box(0.1f, 0.4f, 0.1f), flame, Vector3(sx, 1.08f, -1.9f), null, null).entity)
+                e.addChild(shaped(box(0.6f, 0.22f, 0.7f), hot, Vector3(0f, 1.52f, -0.1f), null, null).entity)
             }
             car.moveTo(0f, -50f, 0f)
             street.addChild(e)
@@ -405,12 +513,12 @@ internal class City(private val street: Entity) {
         pin.entity.addChild(solid(sphere(0.55f), GO, 0f, 0.7f, 0f).entity)
         pin.entity.addChild(shaped(cone(0.9f, 0.48f), material(GO), Vector3(0f, 0f, 0f), Quat(Z_AXIS, PI.toFloat()), null).entity)
         beacon.entity.addChild(pin.entity)
-        street.addChild(beacon.entity)
+        overlay.addChild(beacon.entity)
         // A flat arrow on the ground (points along +z before turning).
         val green = material(GO)
         arrow.entity.addChild(shaped(box(0.14f, 0.012f, 0.55f), green, Vector3(0f, 0f, -0.1f), null, null).entity)
         arrow.entity.addChild(shaped(cone(0.35f, 0.24f), green, Vector3(0f, 0f, 0.3f), Quat(X_AXIS, (PI / 2).toFloat()), Vector3(1f, 1f, 0.15f)).entity)
-        street.addChild(arrow.entity)
+        overlay.addChild(arrow.entity)
     }
 
     fun update(time: Float) {
@@ -423,17 +531,20 @@ internal class City(private val street: Entity) {
             if (arrow.entity.enabled) arrow.entity.enabled = false
             return
         }
-        beacon.moveTo(cp.x, 0f, cp.z)
+        val indoors = Game.level.scene == Scene.HOUSE
+        // Indoors the beam has to fit under the ceiling.
+        beacon.pose(Vector3(cp.x, 0f, cp.z), null, if (indoors) Vector3(0.45f, 0.16f, 0.45f) else Vector3(1f, 1f, 1f))
+        if (pin.entity.enabled == indoors) pin.entity.enabled = !indoors
         pin.pose(Vector3(0f, 3.4f + 0.3f * sin(time * 2.5f), 0f), Quat(Y_AXIS, time * 1.5f), null)
         // The ground arrow sits a step ahead of you, pointing at the checkpoint, nudging forward.
         val dx = cp.x - Game.playerX
         val dz = cp.z - Game.playerZ
         val d = sqrt(dx * dx + dz * dz)
-        val show = d > 3f
+        val show = d > if (indoors) 1.6f else 3f
         if (arrow.entity.enabled != show) arrow.entity.enabled = show
         if (!show) return
-        val nudge = 1.8f + 0.15f * sin(time * 5f)
-        arrow.pose(Vector3(Game.playerX + dx / d * nudge, 0.03f, Game.playerZ + dz / d * nudge), Quat(Y_AXIS, atan2(dx, dz)), Vector3(1.6f, 1f, 1.6f))
+        val nudge = (if (indoors) 1.1f else 1.8f) + 0.15f * sin(time * 5f)
+        arrow.pose(Vector3(Game.playerX + dx / d * nudge, 0.03f, Game.playerZ + dz / d * nudge), Quat(Y_AXIS, atan2(dx, dz)), if (indoors) Vector3(0.8f, 1f, 0.8f) else Vector3(1.6f, 1f, 1.6f))
     }
 
     private fun updateCars() {
@@ -443,7 +554,7 @@ internal class City(private val street: Entity) {
                 view.moveTo(0f, -50f, 0f)
                 continue
             }
-            if (carColours[i] != car.colorIndex) {
+            if (!car.reckless && carColours[i] != car.colorIndex) {
                 body.setBaseColor(PALETTE[car.colorIndex])
                 carColours[i] = car.colorIndex
             }

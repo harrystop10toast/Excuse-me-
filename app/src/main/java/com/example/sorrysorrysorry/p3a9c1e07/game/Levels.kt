@@ -4,6 +4,9 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.runtime.mutableStateListOf
 
+/** Where a level takes place. */
+enum class Scene { HOUSE, TOWN }
+
 enum class Item(val label: String, val meter: String) { NOTHING("Nothing", ""), BOBA("Boba", "Boba"), GROCERY("Grocery bag", "Groceries") }
 
 /** A stop on the route, shown as a green beam with an arrow on the ground pointing to it. */
@@ -29,33 +32,45 @@ class Level(
     val walkSpeed: Float = 1f,
     val grandmas: Boolean = true,
     val carts: Boolean = false,
+    val scene: Scene = Scene.TOWN,
+    val sunset: Boolean = false,
+    /** Reckless drivers tear through now and then. */
+    val maniacs: Boolean = false,
+    /** Shown on the briefing screen. */
+    val tip: String = "",
     val intro: String = "",
 )
 
 object Levels {
     val all = listOf(
         Level(
-            1, "Doorstep to the corner shop (tutorial)", Item.NOTHING, "Sleepy commuters", playable = true,
-            startX = 5f, startZ = 8f,
-            checkpoints = listOf(Checkpoint("Corner", 5f, -6f), Checkpoint("Corner shop", 15f, -25f)),
-            population = 5, cars = 3, walkSpeed = 0.6f, grandmas = false,
-            intro = "Tutorial! Follow the green arrow. Bump someone and they'll hold a grudge.",
+            1, "Bedroom to front door (tutorial)", Item.NOTHING, "Sleepy Dad", playable = true, scene = Scene.HOUSE,
+            startX = HouseMap.X, startZ = 1.2f,
+            checkpoints = listOf(
+                Checkpoint("Hallway", HouseMap.X, -4.2f),
+                Checkpoint("Grab your keys", HouseMap.X + 2.2f, -9.3f),
+                Checkpoint("Front door", HouseMap.X, -13.3f),
+            ),
+            population = 0, cars = 0, walkSpeed = 0.55f, grandmas = false,
+            intro = "You overslept! Follow the green arrow to the front door. Don't bump Sleepy Dad.",
+            tip = "Walk into someone and they hold a grudge. When their halo turns green, look at them and bow.",
         ),
         Level(
-            2, "Home to the bus stop", Item.BOBA, "Commuter, Grandma", playable = true,
+            2, "Home to the bus stop", Item.BOBA, "Commuter, Grandma, reckless drivers", playable = true,
             startX = 5f, startZ = 10f,
             checkpoints = listOf(
                 Checkpoint("Corner shop", 5f, -25f),
-                Checkpoint("Across the road", -5f, -36f),
-                Checkpoint("The park gate", -26f, -36f),
+                Checkpoint("Park gate", -15f, -35.5f),
+                Checkpoint("Duck pond", -15f, -47f),
                 Checkpoint("Bus stop", -25f, -64f),
             ),
-            population = 10, cars = 10,
-            intro = "Get your boba to the bus stop. Follow the green arrow. Mind the cars!",
+            population = 10, cars = 10, maniacs = true,
+            intro = "Get your boba to the bus stop, through the park. Mind the cars!",
+            tip = "Keep the boba upright. If you hear VROOOM, get off the road.",
         ),
         Level(
             3, "Market to home", Item.GROCERY, "Cart Pusher", playable = true,
-            startX = -12.9f, startZ = -15.3f, faceSouth = true,
+            startX = -12.9f, startZ = -15.3f, faceSouth = true, sunset = true, maniacs = true,
             checkpoints = listOf(
                 Checkpoint("Market gate", -10.4f, -5f),
                 Checkpoint("Across the road", 5f, -5f),
@@ -63,7 +78,8 @@ object Levels {
                 Checkpoint("Home, No. 7", 5.4f, 10.5f),
             ),
             population = 11, carts = true,
-            intro = "Get the shopping home. Jump (Space) over carts, and don't kick the chairs.",
+            intro = "Get the shopping home before dark. Jump over carts, and don't kick the chairs.",
+            tip = "Jump (Space) clears a shopping cart. The bag drops oranges when bumped.",
         ),
         Level(4, "Park to picnic", Item.BOBA, "Dog Walker", playable = false),
         Level(5, "Fair to the fountain", Item.BOBA, "Kid, Mime", playable = false),

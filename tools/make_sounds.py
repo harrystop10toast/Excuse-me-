@@ -157,3 +157,14 @@ write("clatter.wav", clatter, 0.7)
 squeak = tone(lambda t: 1400 + 500 * math.sin(t * 40), 0.18, "tri", 0.02, 0.05)
 write("squeak.wav", squeak + [0.0] * 2000 + squeak, 0.4)
 print("ok3")
+
+# A reckless engine tearing past: rising saw growl with noise.
+vroom = mix(tone(lambda t: 70 + 220 * min(1.0, t / 1.3), 1.9, "saw", 0.15, 0.4, 0.04, 34),
+            tone(lambda t: 105 + 330 * min(1.0, t / 1.3), 1.9, "saw", 0.3, 0.4, 0.05, 27),
+            [x * 0.3 for x in lowpass(noise(1.9), lambda t: 500 + 900 * t)])
+write("vroom.wav", lowpass(vroom, lambda t: 1600), 0.8)
+# Launched: a slide whistle going up, then coming down.
+write("launch.wav", tone(lambda t: 300 + 1500 * math.sin(math.pi * min(t, 2.2) / 2.4), 2.3, "tri", 0.02, 0.3, 0.02, 9), 0.7)
+# Sleepy Dad: long low yawning gibberish.
+for i in range(3): write(f"dad{i}.wav", babble(3 + i, 110, 0.24, 0.04, seed=40 + i))
+print("ok4")

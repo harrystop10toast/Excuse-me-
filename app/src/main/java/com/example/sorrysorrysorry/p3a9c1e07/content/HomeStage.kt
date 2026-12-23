@@ -32,6 +32,7 @@ import com.example.sorrysorrysorry.p3a9c1e07.game.Movement
 import com.example.sorrysorrysorry.p3a9c1e07.game.Npc
 import com.example.sorrysorrysorry.p3a9c1e07.game.Phase
 import com.example.sorrysorrysorry.p3a9c1e07.game.Role
+import com.example.sorrysorrysorry.p3a9c1e07.game.Scene
 import com.example.sorrysorrysorry.p3a9c1e07.game.Settings
 import com.example.sorrysorrysorry.p3a9c1e07.platform.KeyRouter
 import com.pico.spatial.core.ecs.Entity
@@ -75,6 +76,9 @@ private class GameScene {
     private lateinit var audio: Audio
     private lateinit var comfort: Comfort
     private lateinit var city: City
+    private lateinit var house: House
+    private val town = Entity()
+    private var houseRoot: Entity? = null
     private var seenSplashes = 0
     private var seenPhase = Phase.TITLE
     private var hudYaw = 0f
@@ -83,6 +87,7 @@ private class GameScene {
     private var anchorPos = Vector3(0f, 0f, 0f)
     private var teleportTarget: Vector3? = null
     private var snapReady = true
+    private var wasFlying = false
 
     init {
         root.addChild(anchor.entity)
@@ -99,8 +104,14 @@ private class GameScene {
     suspend fun build() {
         sky = Sky(root)
         yield()
-        city = City(street.entity)
+        street.entity.addChild(town)
+        city = City(town, street.entity)
         city.build()
+        val indoors = Entity()
+        house = House(indoors)
+        house.build()
+        street.entity.addChild(indoors)
+        houseRoot = indoors
         audio = Audio(street.entity, root)
         Menus.click = { audio.playFlat("click", 0.5f) }
         yield()
@@ -125,7 +136,9 @@ private class GameScene {
 
         val home = tracking.home
         // The ground moves with gravity/crouch limits and jumps, so you always stand on the street.
-        val groundY = tracking.floorY + tracking.groundOffset + tracking.crouch - tracking.jumpY
+        val groundY = tracking.floorY + tracking.groundOffset + tracking.crouch - tracking.jumpY - Game.launchHeight(Settings.isPc)
+        if (Game.flying && !wasFlying && !Settings.isPc) comfort.blink()
+        wasFlying = Game.flying
         anchorPos = if (home == null) Vector3(0f, groundY, 0f) else Vector3(home.x, groundY, home.z)
         anchor.pose(anchorPos, null, null)
 
@@ -146,7 +159,13 @@ private class GameScene {
 
         val eye = input.headHeight
         for ((i, npc) in Game.npcs.withIndex()) views[i].update(npc, time, i, Game.playerX, Game.playerZ, eye)
+        val inside = Game.level.scene == Scene.HOUSE
+        if (town.enabled == inside) town.enabled = !inside
+        houseRoot?.let { if (it.enabled != inside) it.enabled = inside }
         city.update(time)
+        house.chairs.update()
+        sky.setVisible(!inside)
+        sky.setSunset(Game.level.sunset)
         sky.update(time, headOrDefault())
         updateBubble()
         updateCup(dt, time)

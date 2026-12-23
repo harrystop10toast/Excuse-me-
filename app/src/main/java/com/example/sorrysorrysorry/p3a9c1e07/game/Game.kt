@@ -12,7 +12,7 @@ import kotlin.math.sign
 import kotlin.math.sqrt
 import kotlin.random.Random
 
-enum class Kind { COMMUTER, GRANDMA, CART }
+enum class Kind { COMMUTER, GRANDMA, CART, DAD }
 
 /** What a person is doing in the story. */
 enum class Role {
@@ -105,7 +105,7 @@ class PlayerInput {
 enum class Phase { TITLE, COUNTDOWN, PLAYING, WON, LOST }
 
 /** Things that just happened, for sound (and anything else that reacts). Drained by the renderer. */
-enum class Sound { BOING, SPLASH, WARN, WHOOSH, THWACK, DUCKED, RANT, FORGIVEN, FLIRT, NEAR_MISS, RETURN, WIN, LOSE, HONK, CAR_NUDGE, CHECKPOINT, CLATTER, SQUEAK }
+enum class Sound { BOING, SPLASH, WARN, WHOOSH, THWACK, DUCKED, RANT, FORGIVEN, FLIRT, NEAR_MISS, RETURN, WIN, LOSE, HONK, CAR_NUDGE, CHECKPOINT, CLATTER, SQUEAK, REV, LAUNCH }
 
 class GameEvent(val sound: Sound, val npc: Npc?)
 
@@ -136,6 +136,7 @@ object Game {
     private const val NEAR_MISS = 0.12f
     private const val SPILL_TILT_DEG = 35f
     private const val CART_REACH = 0.45f
+    private const val FLIGHT_SECONDS = 2.4f
     private const val CHAIR_REACH = 0.52f
     private const val JERK_SPEED = 1.8f
     private const val SPILL_PER_SECOND = 10f
@@ -158,7 +159,9 @@ object Game {
     val SLOTS = listOf(-1.15f to 0.9f, 1.15f to 0.9f, -1.3f to 2.0f)
 
     /** 10 commuters, 4 grandmas and 2 cart pushers; each pool slot keeps its kind so its 3D model never changes. */
-    val npcs = Array(16) { Npc(if (it < 10) Kind.COMMUTER else if (it < 14) Kind.GRANDMA else Kind.CART) }
+    val npcs = Array(17) {
+        Npc(if (it < 10) Kind.COMMUTER else if (it < 14) Kind.GRANDMA else if (it < 16) Kind.CART else Kind.DAD)
+    }
 
     // Values the HUD reads. Compose state, so the panel redraws on change.
     var message by mutableStateOf("")
@@ -234,6 +237,20 @@ object Game {
     private var lastQuipTime = -10f
     private var grandmaIntroduced = false
     private var cartIntroduced = false
+    private var maniacTimer = 0f
+    private var wasOnRoad = false
+
+    /** Seconds since a reckless driver sent you flying, or -1. The results wait until you land. */
+    private var flight = -1f
+    var flying by mutableStateOf(false)
+        private set
+
+    /** How high above the street you are while flying; [full] is the whole cartoon arc. */
+    fun launchHeight(full: Boolean): Float {
+        if (flight < 0f) return 0f
+        val p = (flight / FLIGHT_SECONDS).coerceIn(0f, 1f)
+        return (if (full) 9f else 1.2f) * 4f * p * (1f - p)
+    }
     private var playTime = 0f
     private var actGap = 0f
     private var bestProgress = 0f
@@ -309,6 +326,10 @@ object Game {
         lastQuipTime = -10f
         grandmaIntroduced = false
         cartIntroduced = false
+        maniacTimer = 14f
+        wasOnRoad = false
+        flight = -1f
+        flying = false
         Obstacles.chairs.forEach { it.reset() }
         playTime = 0f
         actGap = 3f
@@ -320,6 +341,7 @@ object Game {
         calibrateRequested = true
         // A street already full of life.
         repeat(level.population - 2) { spawnPasserby(initial = true) }
+        if (level.scene == Scene.HOUSE) spawnDad()
     }
 
     fun togglePause() {
@@ -329,13 +351,20 @@ object Game {
     fun update(dt: Float, input: PlayerInput) {
         if (paused) return
         clock += dt
+        if (flight >= 0f) {
+            flight += dt
+            if (flight >= FLIGHT_SECONDS) {
+                flight = -1f
+                flying = false
+            }
+        }
         shake = (shake - dt * 2.5f).coerceAtLeast(0f)
         for (npc in npcs) npc.boing = (npc.boing - dt * 2f).coerceAtLeast(0f)
 
         playerX = input.headLocalX
         playerZ = input.headLocalZ
         metresLeft = checkpoint?.let { sqrt(sq(playerX - it.x) + sq(playerZ - it.z)).toInt() } ?: 0
-        for ((car, honk) in Traffic.update(dt, playerX, playerZ, phase == Phase.PLAYING)) carEvent(car, honk)
+        for (e in Traffic.update(dt, playerX, playerZ, phase == Phase.PLAYING)) carEvent(e)
 
         // Followers' heading eases toward where you look.
         // (An exact about-turn would never ease round, so snap in that case.)
@@ -412,6 +441,24 @@ object Game {
 
         updateSpawns(dt)
         updateScheduler(dt)
+        updateManiac(dt)
+    }
+
+    /** Now and then, and often just as you step into the road, someone drives like a lunatic. */
+    private fun updateManiac(dt: Float) {
+        if (!level.maniacs) return
+        maniacTimer -= dt
+        val onRoad = CityMap.onRoad(playerX, playerZ)
+        val steppedOut = onRoad && !wasOnRoad && maniacTimer < 12f && Random.nextFloat() < 0.45f
+        wasOnRoad = onRoad
+        if (maniacTimer > 0f && !steppedOut) return
+        if (Traffic.spawnManiac(playerX, playerZ)) {
+            maniacTimer = 20f + Random.nextFloat() * 15f
+            emit(Sound.REV)
+            say("VROOOOM! Reckless driver! GET OFF THE ROAD!")
+        } else {
+            maniacTimer = 2f
+        }
     }
 
     private fun finish(place: String) {
@@ -431,10 +478,18 @@ object Game {
         }
     }
 
-    private fun carEvent(car: Car, honk: Boolean) {
-        if (honk) {
+    private fun carEvent(event: CarEvent) {
+        if (event == CarEvent.HONK) {
             emit(Sound.HONK)
             if (phase == Phase.PLAYING) quip(Lines.honk.random())
+            return
+        }
+        if (event == CarEvent.LAUNCH) {
+            if (carrying) splash(100f)
+            emit(Sound.LAUNCH)
+            flight = 0f
+            flying = true
+            lose(Lines.launched.random())
             return
         }
         emit(Sound.CAR_NUDGE)
@@ -445,7 +500,52 @@ object Game {
 
     // ---------- The street's population ----------
 
+    private fun spawnDad() {
+        val dad = npcs.first { it.kind == Kind.DAD }
+        if (dad.alive) return
+        dad.alive = true
+        dad.role = Role.PASSERBY
+        dad.act = Act.WAIT
+        dad.x = HouseMap.X
+        dad.z = -5f
+        dad.baseX = dad.x
+        dad.baseZ = dad.z
+        dad.vx = 0f
+        dad.vz = 0f
+        dad.boing = 0f
+        dad.slot = -1
+        dad.pause = 3f
+        dad.speed = level.walkSpeed
+        dad.onPhone = false
+        dad.yaw = 0f
+    }
+
+    /** Shuffles about, stops to yawn, then drifts off again, quite often straight at you. */
+    private fun updateDad(npc: Npc, dt: Float) {
+        if (npc.pause > 0f) {
+            npc.pause -= dt
+            npc.yaw += kotlin.math.sin(clock * 3f) * dt * 0.8f
+            if (npc.pause <= 0f) {
+                val (tx, tz) = if (Random.nextFloat() < 0.45f) playerX to playerZ else HouseMap.dadSpots.random()
+                npc.baseX = tx
+                npc.baseZ = tz
+                npc.timer = 0f
+            }
+        } else {
+            npc.timer += dt
+            val there = approach(npc, npc.baseX, npc.baseZ, npc.speed, dt)
+            npc.yaw = atan2(npc.baseX - npc.x, npc.baseZ - npc.z)
+            // Give up on a spot behind a wall after a while.
+            if (there || npc.timer > 6f) {
+                npc.pause = 1.4f + Random.nextFloat()
+                if (phase == Phase.PLAYING && Random.nextFloat() < 0.5f) quip(Lines.yawn.random())
+            }
+        }
+        if (phase == Phase.PLAYING && distToPlayer(npc) < BODY_RADIUS) bump(npc)
+    }
+
     private fun updateSpawns(dt: Float) {
+        if (level.scene == Scene.HOUSE) return spawnDad()
         spawnTimer -= dt
         if (spawnTimer > 0f) return
         spawnTimer = 0.8f
@@ -536,7 +636,7 @@ object Game {
         npc.speed = level.walkSpeed * when (kind) {
             Kind.GRANDMA -> 0.5f
             Kind.CART -> 0.8f
-            Kind.COMMUTER -> 0.8f + Random.nextFloat() * 0.5f
+            Kind.COMMUTER, Kind.DAD -> 0.8f + Random.nextFloat() * 0.5f
         }
         npc.onPhone = kind == Kind.COMMUTER && Random.nextFloat() < 0.5f
         npc.colorIndex = Random.nextInt(PALETTE_SIZE)
@@ -566,6 +666,14 @@ object Game {
                 Role.FOLLOWER -> updateFollower(npc, dt, input)
                 Role.ADMIRER -> updateAdmirer(npc, dt)
                 Role.LEAVING -> {
+                    // Dad lives here: once forgiven he goes back to shuffling about.
+                    if (npc.kind == Kind.DAD) {
+                        npc.timer += dt
+                        if (npc.timer > 2.5f) {
+                            npc.role = Role.PASSERBY
+                            npc.pause = 1f
+                        }
+                    }
                     walkAwayFromPlayer(npc, 1.4f, dt)
                     if (distToPlayer(npc) > 18f) npc.alive = false
                 }
@@ -580,6 +688,7 @@ object Game {
     }
 
     private fun updatePasserby(npc: Npc, dt: Float, input: PlayerInput) {
+        if (npc.kind == Kind.DAD) return updateDad(npc, dt)
         val d = distToPlayer(npc)
         if (d > DESPAWN_DISTANCE) {
             npc.alive = false
@@ -646,7 +755,7 @@ object Game {
         npc.side = sign(SLOTS[slot].first)
         npc.timer = 0f
         emit(Sound.RETURN, npc)
-        say(Lines.of(npc.kind, Lines.commuterReturns, Lines.grandmaReturns, Lines.cartReturns))
+        say(if (npc.kind == Kind.DAD) "Dad followed you, mug in hand." else Lines.of(npc.kind, Lines.commuterReturns, Lines.grandmaReturns, Lines.cartReturns))
     }
 
     private fun walkAwayFromPlayer(npc: Npc, speed: Float, dt: Float) {
@@ -675,7 +784,7 @@ object Game {
             Act.WARN -> {
                 val (tx, tz) = when (npc.kind) {
                     Kind.GRANDMA -> besideYou(npc.side * 0.8f, 0.6f)
-                    Kind.COMMUTER -> besideYou(npc.side * 1.0f, 0.9f)
+                    Kind.COMMUTER, Kind.DAD -> besideYou(npc.side * 1.0f, 0.9f)
                     Kind.CART -> besideYou(npc.side * 2.6f, 0.4f)
                 }
                 approach(npc, tx, tz, 2.5f, dt)
@@ -751,7 +860,7 @@ object Game {
             say(
                 when (npc.kind) {
                     Kind.GRANDMA -> "Grandma's out of puff. Look at her and BOW!"
-                    Kind.COMMUTER -> "He's run out of words. Look at him and BOW!"
+                    Kind.COMMUTER, Kind.DAD -> "He's run out of words. Look at him and BOW!"
                     Kind.CART -> "The cart's stopped for breath. Look and BOW!"
                 },
             )
@@ -777,13 +886,20 @@ object Game {
         if (actGap > 0f) return
         val ready = npcs.filter { it.alive && it.role == Role.FOLLOWER && it.act == Act.WAIT && it.timer > 1.5f }
         val next = ready.maxByOrNull { it.timer } ?: return
+        if (next.kind == Kind.DAD) {
+            // No attack: the tutorial follower just wants to hear it.
+            setAct(next, Act.CALM)
+            actGap = 2f
+            say("Dad: \"I'm waiting for an apology.\" Look at him and BOW.")
+            return
+        }
         setAct(next, Act.WARN)
         emit(Sound.WARN, next)
         actGap = 2.5f + Random.nextFloat() * 1.5f
         say(
             when (next.kind) {
                 Kind.GRANDMA -> "Grandma winds up her handbag... DUCK!"
-                Kind.COMMUTER -> Lines.commuterWarn.random()
+                Kind.COMMUTER, Kind.DAD -> Lines.commuterWarn.random()
                 Kind.CART -> "Squeeeak... the cart is lining you up. GET READY!"
             },
         )
@@ -1013,7 +1129,7 @@ object Game {
         apologies++
         score += 200
         emit(Sound.FORGIVEN, npc)
-        say(Lines.of(npc.kind, Lines.commuterForgives, Lines.grandmaForgives, Lines.cartForgives) + "  +200")
+        say((if (npc.kind == Kind.DAD) "\"That's my kid. Now go, you're late!\"" else Lines.of(npc.kind, Lines.commuterForgives, Lines.grandmaForgives, Lines.cartForgives)) + "  +200")
     }
 
     private fun flirt(npc: Npc) {
@@ -1050,8 +1166,16 @@ private object Lines {
         Kind.COMMUTER -> commuter
         Kind.GRANDMA -> grandma
         Kind.CART -> cart
+        Kind.DAD -> dad
     }.random()
 
+    private val dad = listOf("\"Ow. My toes. At THIS hour?\"", "\"Watch it, sleepyhead. Oh wait, that's me.\"", "\"Kids these days. Apologise.\"")
+    val yawn = listOf("Dad: \"Yaaaaawn...\"", "Dad is looking for the coffee.", "Dad: \"Is it Saturday?\"")
+    val launched = listOf(
+        "LAUNCHED! A reckless driver sent you to low orbit.",
+        "YEET! You and your shopping are now airborne.",
+        "You flew. The driver didn't even look up from their phone.",
+    )
     val cartBump = listOf("\"My melons!\"", "\"Mind the cart! MIND THE CART!\"", "\"That's my good wheel!\"")
     val cartReturns = listOf("Squeak, squeak. The Cart Pusher found you.", "That wheel again. It's following you.")
     val cartForgives = listOf("\"Aw. Have an orange. No hard feelings.\"", "\"Fine. But my wheel forgives nobody.\"")

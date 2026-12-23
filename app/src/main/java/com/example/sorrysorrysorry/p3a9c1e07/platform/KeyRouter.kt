@@ -62,6 +62,7 @@ object KeyRouter {
     private fun back() {
         when {
             Menus.settingsOpen -> Menus.settingsOpen = false
+            Menus.briefing != null -> Menus.briefing = null
             Menus.levelsOpen -> Menus.levelsOpen = false
             else -> Game.togglePause()
         }

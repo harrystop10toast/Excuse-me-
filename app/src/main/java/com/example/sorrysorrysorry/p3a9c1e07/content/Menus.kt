@@ -32,12 +32,16 @@ import com.pico.spatial.ui.design.Button
 import com.pico.spatial.ui.design.Text
 
 /** Which menu is up, if any. The game phase decides most of it; Settings opens on top. */
-enum class Screen { NONE, TITLE, LEVELS, SETTINGS, PAUSE, RESULTS }
+enum class Screen { NONE, SAFETY, TITLE, LEVELS, BRIEFING, SETTINGS, PAUSE, RESULTS }
 
 /** Menu state shared with the scene (which places the panel) and the app (Quit). */
 object Menus {
     var settingsOpen by mutableStateOf(false)
     var levelsOpen by mutableStateOf(false)
+    /** The level being briefed, before it starts. */
+    var briefing by mutableStateOf<Level?>(null)
+    /** The safety notice is shown once each launch. */
+    var safetySeen by mutableStateOf(false)
 
     /** Set by the activity: closes the app. */
     var quit: () -> Unit = {}
@@ -47,7 +51,11 @@ object Menus {
 
     val screen: Screen
         get() = when {
+            !safetySeen -> Screen.SAFETY
             settingsOpen -> Screen.SETTINGS
+            briefing != null -> Screen.BRIEFING
+            // While you're flying, enjoy the flight.
+            Game.flying -> Screen.NONE
             levelsOpen -> Screen.LEVELS
             Game.phase == Phase.TITLE -> Screen.TITLE
             Game.phase == Phase.WON || Game.phase == Phase.LOST -> Screen.RESULTS
@@ -62,13 +70,21 @@ object Menus {
         Game.restart()
     }
 
+    /** Opens the briefing for a level; [begin] starts it. */
     fun startLevel(level: Level) {
         settingsOpen = false
+        briefing = level
+    }
+
+    fun begin() {
+        val level = briefing ?: return
+        briefing = null
         levelsOpen = false
         Game.startLevel(level)
     }
 
     fun toTitle() {
+        briefing = null
         settingsOpen = false
         levelsOpen = false
         Game.goToTitle()
@@ -80,6 +96,8 @@ object Menus {
     /** Enter / controller A: the obvious "go" for whatever screen is up. */
     fun confirm() {
         when (screen) {
+            Screen.SAFETY -> safetySeen = true
+            Screen.BRIEFING -> begin()
             Screen.TITLE -> levelsOpen = true
             Screen.LEVELS -> startLevel(Game.level)
             Screen.RESULTS -> nextLevel?.takeIf { Game.phase == Phase.WON }?.let { startLevel(it) } ?: play()
@@ -106,6 +124,8 @@ fun MenuPanel() {
         verticalArrangement = Arrangement.Center,
     ) {
         when (Menus.screen) {
+            Screen.SAFETY -> SafetyScreen()
+            Screen.BRIEFING -> BriefingScreen()
             Screen.TITLE -> TitleScreen()
             Screen.LEVELS -> LevelsScreen()
             Screen.SETTINGS -> SettingsScreen()
@@ -183,6 +203,38 @@ private fun SettingsScreen() {
         }
     }
     MenuButton("Back") { Menus.settingsOpen = false }
+}
+
+@Composable
+private fun SafetyScreen() {
+    Text("Before you play", fontSize = 80.sp, color = GOLD)
+    Spacer(Modifier.height(24.dp))
+    for (line in listOf(
+        "Clear the space around you: you will lean, duck and bow.",
+        "Stand or sit where one small step is safe.",
+        "Feeling dizzy or unwell? Stop and take off the headset.",
+        "Take a break every 30 minutes.",
+    )) {
+        Text(line, fontSize = 36.sp, color = Color.White, textAlign = TextAlign.Center, modifier = Modifier.padding(vertical = 8.dp))
+    }
+    Spacer(Modifier.height(32.dp))
+    MenuButton("I understand (Enter)") { Menus.safetySeen = true }
+}
+
+@Composable
+private fun BriefingScreen() {
+    val level = Menus.briefing ?: return
+    Text("Level ${level.number}", fontSize = 44.sp, color = SOFT)
+    Text(level.route, fontSize = 60.sp, color = GOLD, textAlign = TextAlign.Center)
+    Spacer(Modifier.height(24.dp))
+    Text("Carry: ${level.item.label.lowercase()}", fontSize = 40.sp, color = Color.White)
+    Text("Watch out for: ${level.newPeople}", fontSize = 40.sp, color = PINK, textAlign = TextAlign.Center)
+    Text("${level.checkpoints.size} checkpoints: ${level.checkpoints.joinToString(" → ") { it.name }}", fontSize = 28.sp, color = SOFT, textAlign = TextAlign.Center)
+    Spacer(Modifier.height(16.dp))
+    Text(level.tip, fontSize = 34.sp, color = Color.White, textAlign = TextAlign.Center)
+    Spacer(Modifier.height(32.dp))
+    MenuButton("Start (Enter)") { Menus.begin() }
+    MenuButton("Back") { Menus.briefing = null }
 }
 
 /** The ten levels of the spec. Built ones are playable; finishing one unlocks the next. */

@@ -36,12 +36,15 @@ object CityMap {
     /** The market square: an open block you can walk into. */
     val market = Lot(-23.5f, -6.5f, -23.5f, -6.5f)
 
-    /** Blocks of buildings (and the fenced park). */
+    /** The park: another open block, fenced, with a gate at each end. */
+    val park = Lot(-23.5f, -6.5f, -53.5f, -36.5f)
+
+    /** Blocks of buildings. */
     val lots: List<Lot> = run {
         val xs = gaps(ROADS_X.sorted(), MIN_X, MAX_X)
         val zs = gaps(ROADS_Z.sorted(), MIN_Z, MAX_Z)
         xs.flatMap { (x0, x1) -> zs.map { (z0, z1) -> Lot(x0, x1, z0, z1) } }
-            .filterNot { it.cx == -15f && it.cz == -15f }
+            .filterNot { it.cx == -15f && (it.cz == -15f || it.cz == -45f) }
     }
 
     /** Pavement lines either side of every road, the full width of the town, plus market aisles. */
@@ -71,6 +74,7 @@ object CityMap {
      * Returns the corrected (x, z).
      */
     fun pushOut(x: Float, z: Float, radius: Float): Pair<Float, Float> {
+        if (x > HouseMap.EDGE) return HouseMap.pushOut(x, z, radius)
         val (ox, oz) = Obstacles.pushOut(x, z, radius)
         var px = ox.coerceIn(MIN_X + radius, MAX_X - radius)
         var pz = oz.coerceIn(MIN_Z + radius, MAX_Z - radius)

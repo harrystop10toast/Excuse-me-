@@ -74,7 +74,13 @@ internal class NpcView(parent: Entity, private val kind: Kind, val voice: Entity
     val root = Mover()
     private val look = Entity()
     private val height = if (kind == Kind.GRANDMA) 1.45f else 1.7f
-    private val bodyMaterial = uniqueMaterial(if (kind == Kind.GRANDMA) LAVENDER else PALETTE[0])
+    private val bodyMaterial = uniqueMaterial(
+        when (kind) {
+            Kind.GRANDMA -> LAVENDER
+            Kind.DAD -> Color4(0.36f, 0.5f, 0.78f, 1f) // pyjamas
+            else -> PALETTE[0]
+        },
+    )
     private val face: FaceParts
     private val hats = ArrayList<Entity>()
     private var phone: Entity? = null
@@ -109,7 +115,7 @@ internal class NpcView(parent: Entity, private val kind: Kind, val voice: Entity
             swingBag.entity.enabled = false
         } else {
             face = buildFace(e, 1.4f, radius)
-            // Hats: none, a top hat, a bobble beanie.
+            // Hats: none, a top hat, a bobble beanie. (Dad wears a nightcap instead.)
             hats.add(Entity())
             hats.add(Entity().also { topHat ->
                 val c = Color4(0.12f, 0.12f, 0.16f, 1f)
@@ -132,6 +138,7 @@ internal class NpcView(parent: Entity, private val kind: Kind, val voice: Entity
         }
 
         if (kind == Kind.CART) buildCart(e)
+        if (kind == Kind.DAD) buildDadBits(e, radius)
 
         // Their voice comes out of their mouth (spatial audio).
         voice.components.set(TransformComponent().apply { position = Vector3(0f, height - 0.3f, 0.2f) })
@@ -188,6 +195,20 @@ internal class NpcView(parent: Entity, private val kind: Kind, val voice: Entity
         e.addChild(solid(box(0.24f, 0.03f, 0.16f), Color4(0.4f, 0.3f, 0.25f, 1f), 0f, 1.63f, 0.24f).entity)
     }
 
+    /** A nightcap, a bushy moustache, pyjama stripes and a very necessary coffee. */
+    private fun buildDadBits(e: Entity, radius: Float) {
+        val cap = Color4(0.82f, 0.22f, 0.28f, 1f)
+        e.addChild(shaped(cone(0.42f, 0.2f), material(cap), Vector3(0.06f, 1.86f, -0.02f), Quat(Z_AXIS, -0.35f), null).entity)
+        e.addChild(solid(sphere(0.06f), WHITE, 0.16f, 2.06f, -0.02f).entity)
+        for (s in listOf(-1f, 1f)) {
+            e.addChild(shaped(capsule(0.12f, 0.028f), material(Color4(0.35f, 0.24f, 0.18f, 1f)), Vector3(s * 0.055f, 1.3f, radius + 0.015f), Quat(Z_AXIS, s * 1.25f), null).entity)
+        }
+        val stripe = material(Color4(0.78f, 0.85f, 0.95f, 1f))
+        for (y in listOf(0.55f, 0.8f, 1.05f)) e.addChild(shaped(cylinder(0.04f, radius + 0.008f), stripe, Vector3(0f, y, 0f), null, null).entity)
+        e.addChild(solid(cylinder(0.11f, 0.055f), WHITE, 0.2f, 1.0f, radius + 0.1f).entity)
+        e.addChild(solid(sphere(0.06f), Color4(0.93f, 0.74f, 0.62f, 1f), 0.2f, 0.95f, radius + 0.04f).entity)
+    }
+
     private fun buildBag(e: Entity) {
         e.addChild(solid(box(0.24f, 0.17f, 0.09f), Color4(0.8f, 0.2f, 0.3f, 1f), 0f, 0f, 0f).entity)
         e.addChild(solid(box(0.03f, 0.14f, 0.02f), Color4(0.35f, 0.15f, 0.1f, 1f), 0f, 0.14f, 0f).entity)
@@ -209,6 +230,11 @@ internal class NpcView(parent: Entity, private val kind: Kind, val voice: Entity
                 shownFlags = -2
             }
             return
+        }
+        if (kind == Kind.DAD && shownHat != 0) {
+            hats.forEach { it.enabled = false }
+            phone?.enabled = false
+            shownHat = 0
         }
         if (kind == Kind.COMMUTER) {
             if (npc.colorIndex != shownColour) {

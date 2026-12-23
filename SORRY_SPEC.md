@@ -5,6 +5,13 @@
 - Submitted to PICO: the player uses head and hands. Check official docs for setup and what the emulator supports. Do not guess. Add mouse/keyboard testing controls.
 - This spec replaces any earlier one. Build one milestone at a time, then stop for testing and commit. Ask if anything is unclear or conflicts.
 
+## Changes since this spec (these override the text below)
+- You roam freely in real 3D places (walk, teleport or WASD); the street no longer scrolls to you and there is no route timer. A green beam and ground arrow lead from checkpoint to checkpoint.
+- Two control modes share the same rules: VR (your body) and PC (keys as stand-ins).
+- Each level has its own place: 1 your home (bedroom to front door), 2 through town and the park, 3 a sunset market.
+- Reckless drivers now and then tear down a road; being hit launches you and ends the run (a gentle lift in VR).
+- Score: 10 per metre of new ground plus 100 per checkpoint.
+
 ## The pitch
 You are late, carrying boba, and the world is crowded. Bump into someone and they do not just hurt you: they hold a grudge and follow you. Get your delivery to the end while your personal angry mob grows.
 

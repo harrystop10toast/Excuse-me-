@@ -20,6 +20,15 @@ private const val DOME = 80f // big enough to sit beyond the whole town
 private const val K = DOME / 34f // everything was designed at 34 m; scale it with the dome
 
 /** Seen from inside: render only the back faces. */
+private val DAY = listOf(
+    Color4(0.33f, 0.62f, 0.98f, 1f), Color4(0.47f, 0.73f, 1f, 1f), Color4(0.66f, 0.84f, 1f, 1f),
+    Color4(0.86f, 0.92f, 1f, 1f), Color4(1f, 0.9f, 0.78f, 1f),
+)
+private val SUNSET = listOf(
+    Color4(0.33f, 0.28f, 0.6f, 1f), Color4(0.58f, 0.36f, 0.66f, 1f), Color4(0.91f, 0.46f, 0.55f, 1f),
+    Color4(1f, 0.6f, 0.4f, 1f), Color4(1f, 0.8f, 0.42f, 1f),
+)
+
 private fun inside(color: Color4): UnlitMaterial = uniqueMaterial(color).apply { setCullingMode(MaterialCullingMode.FRONT) }
 
 /**
@@ -30,13 +39,16 @@ internal class Sky(parent: Entity) {
     private val root = Mover()
     private val clouds = Mover()
     private val sun = Mover()
+    private val themed = ArrayList<UnlitMaterial>() // the dome, then the bands top to bottom
     private val sunPos = Vector3(11f * K, 17f * K, -22f * K)
 
     init {
         val e = root.entity
         // Gradient from deep blue overhead to a warm glow at the horizon, in flat bands (on purpose: it's a cartoon).
+        val domeMat = inside(DAY[0])
+        themed.add(domeMat)
         e.addChild(Mover().also {
-            it.entity.components.set(ModelComponent(sphere(DOME), inside(Color4(0.33f, 0.62f, 0.98f, 1f))))
+            it.entity.components.set(ModelComponent(sphere(DOME), domeMat))
         }.entity)
         // Open rings of panels (a cylinder's lid would cover the sky), tallest farthest out, so each
         // nearer, shorter ring paints the next band down toward the horizon.
@@ -51,7 +63,8 @@ internal class Sky(parent: Entity) {
             val (top, colour) = band
             val r = DOME - 1f - i * 0.5f
             val width = 2f * PI.toFloat() * r / segments * 1.06f
-            val mat = material(colour)
+            val mat = uniqueMaterial(colour)
+            themed.add(mat)
             val panel = box(width, top + 2f, 0.2f)
             for (k in 0 until segments) {
                 val a = k * 2f * PI.toFloat() / segments
@@ -99,6 +112,20 @@ internal class Sky(parent: Entity) {
         sun.entity.components.set(com.pico.spatial.core.ecs.TransformComponent().apply { scaleVector = Vector3(K, K, K) })
         e.addChild(sun.entity)
         parent.addChild(e)
+    }
+
+    private var sunset = false
+
+    /** Turns the whole sky to evening and back. */
+    fun setSunset(on: Boolean) {
+        if (on == sunset) return
+        sunset = on
+        val colours = if (on) SUNSET else DAY
+        themed.forEachIndexed { i, m -> m.setBaseColor(colours[i]) }
+    }
+
+    fun setVisible(visible: Boolean) {
+        if (root.entity.enabled != visible) root.entity.enabled = visible
     }
 
     /** [head] in the parent's space. */
