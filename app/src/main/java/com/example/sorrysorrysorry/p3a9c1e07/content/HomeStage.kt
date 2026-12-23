@@ -1,0 +1,428 @@
+package com.example.sorrysorrysorry.p3a9c1e07.content
+
+import android.util.Log
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.sorrysorrysorry.p3a9c1e07.game.Act
+import com.example.sorrysorrysorry.p3a9c1e07.game.Game
+import com.example.sorrysorrysorry.p3a9c1e07.game.KeyInput
+import com.example.sorrysorrysorry.p3a9c1e07.game.Kind
+import com.example.sorrysorrysorry.p3a9c1e07.game.Movement
+import com.example.sorrysorrysorry.p3a9c1e07.game.Npc
+import com.example.sorrysorrysorry.p3a9c1e07.game.Phase
+import com.example.sorrysorrysorry.p3a9c1e07.game.Role
+import com.example.sorrysorrysorry.p3a9c1e07.game.Settings
+import com.example.sorrysorrysorry.p3a9c1e07.platform.KeyRouter
+import com.pico.spatial.core.ecs.Entity
+import com.pico.spatial.core.math.Color4
+import com.pico.spatial.core.math.Quat
+import com.pico.spatial.core.math.Vector3
+import com.pico.spatial.ui.design.Button
+import com.pico.spatial.ui.design.PicoTheme
+import com.pico.spatial.ui.design.Text
+import com.pico.spatial.ui.foundation.content.SpatialView
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.sign
+import kotlin.math.sin
+import kotlin.random.Random
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.yield
+
+private val CUP_FALLBACK = Vector3(0.2f, -0.3f, 0.5f) // right, up, ahead of the head when no hand holds it
+private val GROUND = Color4(0.74f, 0.73f, 0.78f, 1f)
+private const val WALK_SPEED = 1.5f // smooth walking, m/s
+private const val SNEAK_SPEED = 0.45f // fraction of walking speed while ducked
+private const val TELEPORT_DISTANCE = 2.5f
+
+/** All 3D things of the game. Built once, then moved every frame. */
+private class GameScene {
+    val root = Entity() // Stage space
+    val tracking = Tracking(root)
+    private val rig = Rig()
+    private val anchor = Mover() // your feet at the start of the run
+    private val street = Mover() // the street; moved and turned by the rig
+    val hud = Mover()
+    val controls = Mover()
+    val menu = Mover()
+    private val views = ArrayList<NpcView>()
+    private lateinit var bubble: RantBubble
+    private lateinit var boba: BobaCup
+    private lateinit var sky: Sky
+    private lateinit var audio: Audio
+    private lateinit var comfort: Comfort
+    private lateinit var city: City
+    private var seenSplashes = 0
+    private var seenPhase = Phase.TITLE
+    private var hudYaw = 0f
+    private var hudFollowing = false
+    private var hudPos = Vector3(0f, 1.6f, -2f)
+    private var anchorPos = Vector3(0f, 0f, 0f)
+    private var teleportTarget: Vector3? = null
+    private var snapReady = true
+
+    init {
+        root.addChild(anchor.entity)
+        anchor.entity.addChild(street.entity)
+        root.addChild(hud.entity)
+        root.addChild(controls.entity)
+        root.addChild(menu.entity)
+    }
+
+    /**
+     * Builds everything in small steps, handing the main thread back in between so input is always
+     * answered (one long build made Android report the app as not responding).
+     */
+    suspend fun build() {
+        sky = Sky(root)
+        yield()
+        city = City(street.entity)
+        city.build()
+        audio = Audio(street.entity, root)
+        Menus.click = { audio.playFlat("click", 0.5f) }
+        yield()
+        for (npc in Game.npcs) {
+            views.add(NpcView(street.entity, npc.kind, audio.makeVoice()))
+            yield()
+        }
+        bubble = RantBubble(street.entity)
+        boba = BobaCup(root, street.entity)
+        comfort = Comfort(root, street.entity)
+    }
+
+    // ---------- Every frame ----------
+
+    fun update(dt: Float, time: Float) {
+        val calibrate = Game.calibrateRequested
+        Game.calibrateRequested = false
+        tracking.update(dt, calibrate)
+        if (calibrate) rig.reset(Game.level.startX, Game.level.startZ, Game.level.faceSouth) // each run starts at the level's start
+        if (tracking.consumeConfirm()) Menus.confirm()
+        if (tracking.consumePause()) Game.togglePause()
+
+        val home = tracking.home
+        // The ground moves with gravity/crouch limits and jumps, so you always stand on the street.
+        val groundY = tracking.floorY + tracking.groundOffset + tracking.crouch - tracking.jumpY
+        anchorPos = if (home == null) Vector3(0f, groundY, 0f) else Vector3(home.x, groundY, home.z)
+        anchor.pose(anchorPos, null, null)
+
+        val input = tracking.input
+        val headLocal = Vector3(input.headLocalX, 0f, input.headLocalZ)
+        val moving = travel(dt, headLocal)
+        street.pose(rig.offset, rig.rotation, null)
+        // The game thinks in street space: where you stand and look on the street.
+        val onStreet = rig.toStreet(headLocal)
+        val look = rig.dirToStreet(tracking.headForward)
+        input.headLocalX = onStreet.x
+        input.headLocalZ = onStreet.z
+        input.forwardX = look.x
+        input.forwardZ = look.z
+        Game.update(dt, input)
+        if (Game.phase == Phase.COUNTDOWN && seenPhase != Phase.COUNTDOWN) boba.clear()
+        seenPhase = Game.phase
+
+        val eye = input.headHeight
+        for ((i, npc) in Game.npcs.withIndex()) views[i].update(npc, time, i, Game.playerX, Game.playerZ, eye)
+        city.update(time)
+        sky.update(time, headOrDefault())
+        updateBubble()
+        updateCup(dt, time)
+        updateSound(dt)
+        comfort.update(dt, Settings.vignette && !Settings.isPc, moving, headOrDefault(), tracking.headRotation)
+        updatePanels(dt)
+        HudState.publish(tracking)
+    }
+
+    /** Root (Stage) position → street space. */
+    private fun toStreet(p: Vector3): Vector3 = rig.toStreet(p - anchorPos)
+
+    /**
+     * Artificial travel. PC: WASD walks smoothly. VR: teleport (push the left stick forward or pinch
+     * and hold your left hand, aim with your head, let go) or smooth walking, plus snap turns on the
+     * right stick. Real walking always works on its own. Returns true while the view is being moved,
+     * for the comfort vignette.
+     */
+    private fun travel(dt: Float, headLocal: Vector3): Boolean {
+        val input = tracking.input
+        if (Game.phase != Phase.PLAYING || Game.paused) {
+            teleportTarget = null
+            comfort.aim(null, null)
+            return false
+        }
+        val pc = Settings.isPc
+        val here = rig.toStreet(headLocal)
+        val f = rig.dirToStreet(tracking.headForward)
+        var moving = false
+
+        if (pc || Settings.movement == Movement.SMOOTH) {
+            if (input.moveX != 0f || input.moveY != 0f) {
+                val speed = WALK_SPEED * (if (Game.sneaking) SNEAK_SPEED else 1f) * dt
+                rig.move(Vector3((f.x * input.moveY - f.z * input.moveX) * speed, 0f, (f.z * input.moveY + f.x * input.moveX) * speed))
+                moving = true
+            }
+        } else {
+            val aiming = tracking.aimStick > 0.6f || tracking.leftPinch > 0.85f
+            if (aiming) {
+                val target = rig.teleportTarget(here, f, TELEPORT_DISTANCE)
+                teleportTarget = target
+                val hand = tracking.aimPose()?.let { toStreet(it) } ?: Vector3(here.x, tracking.input.headHeight - 0.5f, here.z)
+                comfort.aim(hand, target)
+            } else {
+                teleportTarget?.let {
+                    rig.move(Vector3(it.x - here.x, 0f, it.z - here.z))
+                    comfort.blink()
+                    audio.playFlat("swish", 0.4f)
+                }
+                teleportTarget = null
+                comfort.aim(null, null)
+            }
+        }
+        if (!pc && Settings.snapTurn > 0) {
+            val stick = tracking.turnStick
+            if (abs(stick) > 0.7f && snapReady) {
+                // Right turns right: the street swings the other way around you.
+                rig.turn(sign(stick) * Math.toRadians(Settings.snapTurn.toDouble()).toFloat(), headLocal)
+                comfort.blink()
+                snapReady = false
+            } else if (abs(stick) < 0.3f) {
+                snapReady = true
+            }
+        }
+        rig.keepInside(headLocal)
+        return moving && !pc
+    }
+
+    private fun headOrDefault(): Vector3 = tracking.head ?: Vector3(0f, STANDING_EYE, 0f)
+
+    private fun updateCup(dt: Float, time: Float) {
+        val f = tracking.headForward
+        val held = tracking.cupPosition
+        val position = if (held != null) {
+            held + Vector3(0f, 0.07f, 0f) // sits on top of the grip
+        } else {
+            // In front of you and a little right, turning with your head.
+            headOrDefault() + Vector3(-f.z * CUP_FALLBACK.x + f.x * CUP_FALLBACK.z, CUP_FALLBACK.y - tracking.crouch * 0f, f.x * CUP_FALLBACK.x + f.z * CUP_FALLBACK.z)
+        }
+        val tilt = tracking.cupRelativeRotation
+        if (Game.splashCount != seenSplashes) {
+            seenSplashes = Game.splashCount
+            boba.splash(Game.lastSplash, toStreet(position + tilt.rotateVector(Vector3(0f, 0.08f, 0f))))
+        }
+        boba.setCarried(Game.level.item)
+        boba.update(dt, time, position, tilt, Game.boba, Game.spilling) { toStreet(it) }
+    }
+
+    private fun updateSound(dt: Float) {
+        val voiceOf = { npc: Npc -> views.getOrNull(Game.npcs.indexOf(npc))?.voice }
+        val playerAt = Vector3(Game.playerX, tracking.input.headHeight - 0.4f, Game.playerZ)
+        audio.onEvents(Game.drainEvents(), voiceOf, playerAt)
+        if (Game.phase == Phase.PLAYING && !Game.paused) audio.mutter(dt, Game.npcs, voiceOf, Game.playerX, Game.playerZ)
+        audio.updateMusic(Game.grudges, Game.phase == Phase.PLAYING && !Game.paused)
+    }
+
+    /** The commuter's rant bubble pops up on his side, right in your face. */
+    private fun updateBubble() {
+        val ranter = Game.npcs.firstOrNull { it.alive && it.kind == Kind.COMMUTER && it.role == Role.FOLLOWER && it.act == Act.ATTACK }
+        bubble.mover.entity.enabled = ranter != null
+        if (ranter == null) return
+        val fx = tracking.input.forwardX
+        val fz = tracking.input.forwardZ
+        val side = ranter.side * 0.5f
+        val pos = Vector3(Game.playerX - fz * side + fx * 0.85f, tracking.input.headHeight + 0.02f, Game.playerZ + fx * side + fz * 0.85f)
+        val grow = (ranter.timer * 6f).coerceIn(0.01f, 1f)
+        bubble.mover.pose(pos, Quat(Y_AXIS, atan2(-fx, -fz)), Vector3(grow, grow, grow))
+    }
+
+    /**
+     * Panels drift after your gaze, so they're always findable but never glued to your face.
+     * The HUD and buttons show while playing; a menu (title, settings, pause, results) sits in front.
+     */
+    private fun updatePanels(dt: Float) {
+        val head = headOrDefault()
+        val f = tracking.headForward
+        val targetYaw = atan2(-f.x, -f.z)
+        var d = targetYaw - hudYaw
+        while (d > Math.PI) d -= (2 * Math.PI).toFloat()
+        while (d < -Math.PI) d += (2 * Math.PI).toFloat()
+        // Only follow once you've looked well away, then catch up smoothly.
+        if (abs(d) > 0.5f || hudFollowing) {
+            hudFollowing = abs(d) > 0.05f
+            hudYaw += d * (1f - exp(-4f * dt))
+        }
+        val fx = -sin(hudYaw)
+        val fz = -cos(hudYaw)
+        // Close and small, so walls and people rarely get between you and the panels.
+        val target = Vector3(head.x + fx * 1.0f, head.y + 0.16f, head.z + fz * 1.0f)
+        hudPos = hudPos + (target - hudPos) * (1f - exp(-6f * dt))
+        val inMenu = Menus.screen != Screen.NONE
+        val playing = Game.phase == Phase.PLAYING || Game.phase == Phase.COUNTDOWN
+        if (hud.entity.enabled != (playing && !inMenu)) hud.entity.enabled = playing && !inMenu
+        if (controls.entity.enabled != (playing && !inMenu)) controls.entity.enabled = playing && !inMenu
+        if (menu.entity.enabled != inMenu) menu.entity.enabled = inMenu
+        hud.pose(hudPos, Quat(Y_AXIS, hudYaw), Vector3(0.5f, 0.5f, 0.5f))
+        controls.pose(Vector3(head.x + fx * 0.75f, head.y - 0.35f, head.z + fz * 0.75f), Quat(Y_AXIS, hudYaw), Vector3(0.58f, 0.58f, 0.58f))
+        menu.pose(Vector3(head.x + fx * 0.9f, head.y - 0.06f, head.z + fz * 0.9f), Quat(Y_AXIS, hudYaw), Vector3(0.56f, 0.56f, 0.56f))
+    }
+}
+
+/** Status for the HUD. Only written when it changes, so panels do not recompose every frame. */
+private object HudState {
+    var head by mutableStateOf("waiting")
+    var cup by mutableStateOf("keys")
+    var key by mutableStateOf("none yet")
+
+    fun publish(t: Tracking) {
+        val k = KeyInput.lastKey
+        if (k != key) key = k
+        val h = if (t.headTracked) "tracked" else "not tracked"
+        if (h != head) head = h
+        if (t.cupSource != cup) cup = t.cupSource
+    }
+}
+
+/** Free-roaming street: walk your boba to the bus stop through a crowd that holds grudges. */
+@Composable
+fun HomeStage() {
+    var scene by remember { mutableStateOf<GameScene?>(null) }
+
+    DisposableEffect(scene) {
+        val s = scene
+        s?.tracking?.start()
+        onDispose { s?.tracking?.stop() }
+    }
+
+    LaunchedEffect(scene) {
+        val s = scene ?: return@LaunchedEffect
+        var previous = withFrameNanos { it }
+        var time = 0f
+        while (isActive) {
+            withFrameNanos { now ->
+                val dt = ((now - previous) / 1_000_000_000f).coerceIn(0f, 0.1f)
+                previous = now
+                time += dt
+                s.update(dt, time)
+            }
+        }
+    }
+
+    SpatialView(
+        attachments = {
+            AttachmentPanel("hud") { PicoTheme { HudPanel() } }
+            AttachmentPanel("controls") { PicoTheme { ControlsPanel() } }
+            AttachmentPanel("menu") { PicoTheme { KeyCatcher("menu"); MenuPanel() } }
+        },
+    ) { content, attachment ->
+        val s = GameScene()
+        attachment.entity("hud")?.let { s.hud.entity.addChild(it) }
+        attachment.entity("controls")?.let { s.controls.entity.addChild(it) }
+        attachment.entity("menu")?.let { s.menu.entity.addChild(it) }
+        content.addEntity(s.root)
+        s.build()
+        scene = s
+    }
+}
+
+/**
+ * On PICO each floating panel is its own window, and the keyboard goes to whichever one has focus
+ * rather than to the activity. Hook the panel's host view so keys reach the game from any of them.
+ */
+@Composable
+private fun KeyCatcher(name: String) {
+    val view = LocalView.current
+    DisposableEffect(view) {
+        val root = view.rootView
+        Log.i("SorryKeys", "panel $name hosted by ${root.javaClass.name}")
+        val unhandled = android.view.View.OnUnhandledKeyEventListener { _, e -> routeKey(e) }
+        root.addOnUnhandledKeyEventListener(unhandled)
+        view.setOnKeyListener { _, _, e -> routeKey(e) }
+        view.isFocusableInTouchMode = true
+        view.requestFocus()
+        onDispose { root.removeOnUnhandledKeyEventListener(unhandled) }
+    }
+}
+
+private fun routeKey(e: android.view.KeyEvent): Boolean =
+    KeyRouter.onKey(e.keyCode, e.action == android.view.KeyEvent.ACTION_DOWN, e.repeatCount, e.eventTime)
+
+/**
+ * Put on each panel's root: catches keys before any button does. Without it, arrow keys move focus
+ * onto a button and Enter would click that button as well as doing the game's action.
+ */
+fun Modifier.gameKeys(): Modifier = onPreviewKeyEvent { routeKey(it.nativeKeyEvent) }
+
+private fun grudgeDots(n: Int): String = "●".repeat(n) + "○".repeat((Game.MAX_GRUDGES - n).coerceAtLeast(0))
+
+@Composable
+private fun HudPanel() {
+    KeyCatcher("hud")
+    Column(
+        modifier = Modifier
+            .gameKeys()
+            .size(1300.dp, 360.dp)
+            .background(Color(0xB31B1530), RoundedCornerShape(48.dp))
+            .padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceEvenly,
+    ) {
+        val headline = if (Game.sneaking) "(ducking)  " + Game.message else Game.message
+        Text(text = headline, fontSize = 54.sp, color = Color.White, textAlign = TextAlign.Center)
+        Row(horizontalArrangement = Arrangement.spacedBy(56.dp)) {
+            Text(text = "GRUDGES ${grudgeDots(Game.grudges)}", fontSize = 44.sp, color = Color(0xFFFF7A9C))
+            val cp = Game.checkpoint
+            val total = Game.level.checkpoints.size
+            Text(
+                text = if (cp == null) "ARRIVED" else "${Game.checkpointIndex + 1}/$total ${cp.name.uppercase()} ${Game.metresLeft} m",
+                fontSize = 44.sp,
+                color = Color(0xFF7CF29A),
+            )
+            Text(text = "SCORE ${Game.score}", fontSize = 44.sp, color = Color(0xFFB9C7FF))
+        }
+        Text(
+            text = "${controlsHint()}   |   ${if (Settings.isPc) "PC" else "VR"} · head ${HudState.head} · cup ${HudState.cup} · key ${HudState.key}",
+            fontSize = 22.sp,
+            color = Color(0xFF9A93B5),
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+/** PC shows Bow and Duck buttons (stand-ins); in VR your body does those, so only Pause/Restart. */
+@Composable
+private fun ControlsPanel() {
+    KeyCatcher("controls")
+    Row(
+        modifier = Modifier.gameKeys().size(1500.dp, 180.dp).padding(16.dp),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (Settings.isPc) {
+            Button(onClick = { KeyInput.dip(0.6f) }) { Text("Bow (B)", fontSize = 36.sp) }
+            Button(onClick = { KeyInput.dip(1.4f) }) { Text("Duck (Shift)", fontSize = 36.sp) }
+        }
+        Button(onClick = { Game.togglePause() }) { Text("Pause (Esc)", fontSize = 36.sp) }
+        Button(onClick = { Menus.play() }) { Text("Restart (R)", fontSize = 36.sp) }
+    }
+}

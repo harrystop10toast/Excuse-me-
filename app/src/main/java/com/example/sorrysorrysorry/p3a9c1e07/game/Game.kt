@@ -1,0 +1,1112 @@
+package com.example.sorrysorrysorry.p3a9c1e07.game
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlin.math.abs
+import kotlin.math.acos
+import kotlin.math.atan2
+import kotlin.math.exp
+import kotlin.math.sign
+import kotlin.math.sqrt
+import kotlin.random.Random
+
+enum class Kind { COMMUTER, GRANDMA, CART }
+
+/** What a person is doing in the story. */
+enum class Role {
+    PASSERBY, // living their own life on the street
+    STORMING_OFF, // just bumped; comes back as a follower after RETURN_DELAY
+    FOLLOWER, // holds a grudge, walks beside you, interrupts you
+    ADMIRER, // you bowed at them by accident; follows for a bit, harmless
+    LEAVING, // forgiven (or done admiring): walks away happily
+}
+
+/** A follower's turn cycle. */
+enum class Act { ARRIVE, WAIT, WARN, ATTACK, CALM }
+
+enum class Face { NEUTRAL, ANGRY, HAPPY, SMITTEN }
+
+/** One person. Pooled: [alive] = false means "waiting to be reused". Kind is fixed per pool slot. */
+class Npc(val kind: Kind) {
+    var alive = false
+    var role = Role.PASSERBY
+    var act = Act.WAIT
+    var x = 0f
+    var z = 0f
+    /** Knockback velocity after a shove, decays quickly. */
+    var vx = 0f
+    var vz = 0f
+    /** Facing angle around Y; 0 = looking toward +z. */
+    var yaw = 0f
+    var timer = 0f
+    var slot = -1
+    var side = 1f
+    var colorIndex = 0
+    var hatIndex = 0
+    var onPhone = false
+    var speed = 1f
+    /** Passers-by walk along a pavement line: a point on it, its direction, and a sideways target. */
+    var baseX = 0f
+    var baseZ = 0f
+    var dirX = 0f
+    var dirZ = 1f
+    var latTarget = 0f
+    /** 1 right after a bump, fades to 0: drives the squash-and-stretch "boing". */
+    var boing = 0f
+    /** Grandma's handbag swing, 0..1 during her attack. */
+    var swing = 0f
+    var closest = 99f
+    // Cart Pusher ramming: a fixed direction, and whether this charge already hit you.
+    var ramX = 0f
+    var ramZ = 0f
+    var rammed = false
+    // Grandma passer-by: slow, a suspicious pause, then a sudden turn into your path.
+    var turned = false
+    var pause = 0f
+
+    val walking get() = role != Role.FOLLOWER || act == Act.ARRIVE || act == Act.WAIT
+    val face: Face
+        get() = when {
+            role == Role.ADMIRER -> Face.SMITTEN
+            role == Role.LEAVING -> Face.HAPPY
+            role == Role.STORMING_OFF -> Face.ANGRY
+            role == Role.FOLLOWER -> if (act == Act.CALM) Face.NEUTRAL else Face.ANGRY
+            else -> Face.NEUTRAL
+        }
+    val showHalo get() = role == Role.FOLLOWER && act == Act.CALM
+    val showWarning get() = role == Role.FOLLOWER && act == Act.WARN
+    val showHeart get() = role == Role.ADMIRER || role == Role.LEAVING
+    val holdsGrudge get() = role == Role.STORMING_OFF || role == Role.FOLLOWER
+}
+
+/** What the player's body is doing this frame. Filled by the tracking code (or keyboard). */
+class PlayerInput {
+    /** Head position relative to where it was at the start of the run, metres (real walking). */
+    var headLocalX = 0f
+    var headLocalZ = 0f
+    /** Head height above the floor, metres (drops when you bow or duck). */
+    var headHeight = 1.6f
+    /** Horizontal look direction, unit length (-z = down the street toward the bus stop). */
+    var forwardX = 0f
+    var forwardZ = -1f
+    /** Thumbstick or arrow keys: x = strafe right, y = forward. -1..1. */
+    var moveX = 0f
+    var moveY = 0f
+    /** Cup tilt away from the upright hold captured at the end of the countdown, degrees. */
+    var cupTiltDeg = 0f
+    /** Smoothed cup speed, metres per second. */
+    var cupSpeed = 0f
+    /** Feet off the ground: clears a shopping cart. */
+    var airborne = false
+}
+
+enum class Phase { TITLE, COUNTDOWN, PLAYING, WON, LOST }
+
+/** Things that just happened, for sound (and anything else that reacts). Drained by the renderer. */
+enum class Sound { BOING, SPLASH, WARN, WHOOSH, THWACK, DUCKED, RANT, FORGIVEN, FLIRT, NEAR_MISS, RETURN, WIN, LOSE, HONK, CAR_NUDGE, CHECKPOINT, CLATTER, SQUEAK }
+
+class GameEvent(val sound: Sound, val npc: Npc?)
+
+/**
+ * Free-roaming street (see SORRY_SPEC.md, reworked with the player): walk from your front door to
+ * the bus stop however you like. People live their own lives; walk into one and they stumble,
+ * storm off, and come back 5 s later as a follower (max 3; a 4th bump = PUBLIC ENEMY).
+ * Followers interrupt one at a time with a 1 s warning, then calm down for 3 s (green halo):
+ * look at them and bow to be forgiven. Bumps and tilting spill the boba.
+ */
+object Game {
+    const val COUNTDOWN_SECONDS = 3f
+    private const val BUMP_COST = 15
+    private const val GROCERY_BUMP_COST = 20
+    private const val CHAIR_COST = 5
+    private const val RAM_SPEED = 4.5f
+    private const val RAM_SECONDS = 1.2f
+    const val HANDBAG_COST = 15
+    const val PALETTE_SIZE = 6
+    const val HAT_COUNT = 3
+    const val MAX_GRUDGES = 3
+
+    const val CAR_NUDGE_COST = 10
+    private const val CHECKPOINT_RADIUS = 2.2f
+
+    private const val SNEAK_DROP = 0.3f
+    private const val BODY_RADIUS = 0.45f // person radius + your shoulders
+    private const val NEAR_MISS = 0.12f
+    private const val SPILL_TILT_DEG = 35f
+    private const val CART_REACH = 0.45f
+    private const val CHAIR_REACH = 0.52f
+    private const val JERK_SPEED = 1.8f
+    private const val SPILL_PER_SECOND = 10f
+    private const val DESPAWN_DISTANCE = 26f
+
+    // Grudges and the bow.
+    private const val RETURN_DELAY = 5f
+    private const val WARN_SECONDS = 1f
+    private const val SWING_SECONDS = 0.6f
+    private const val RANT_SECONDS = 3f
+    private const val CALM_SECONDS = 3f
+    private const val ADMIRE_SECONDS = 5f
+    private const val BOW_DROP = 0.20f // spec: head drops 20 cm...
+    private const val BOW_MAX_SECONDS = 2.2f // ...and returns within 2 s (a little grace)
+    private const val DUCK_DROP = 0.20f
+    private const val FACING_DEG = 35f
+    private const val FLIRT_FACING_DEG = 20f
+
+    /** Where followers walk relative to you: (sideways, ahead). You must turn your head to face them. */
+    val SLOTS = listOf(-1.15f to 0.9f, 1.15f to 0.9f, -1.3f to 2.0f)
+
+    /** 10 commuters, 4 grandmas and 2 cart pushers; each pool slot keeps its kind so its 3D model never changes. */
+    val npcs = Array(16) { Npc(if (it < 10) Kind.COMMUTER else if (it < 14) Kind.GRANDMA else Kind.CART) }
+
+    // Values the HUD reads. Compose state, so the panel redraws on change.
+    var message by mutableStateOf("")
+        private set
+    var phase by mutableStateOf(Phase.COUNTDOWN)
+        private set
+    var grudges by mutableIntStateOf(0)
+        private set
+    var metresLeft by mutableIntStateOf(0)
+        private set
+
+    /** The level being played (or last played). */
+    var level by mutableStateOf(Levels.byNumber(2))
+        private set
+
+    /** Index of the checkpoint you're heading for. */
+    var checkpointIndex by mutableIntStateOf(0)
+        private set
+
+    val checkpoint: Checkpoint? get() = level.checkpoints.getOrNull(checkpointIndex)
+
+    /** Stars earned on the results screen (spec: 1 finish, 2 item 50+, 3 also at most 1 follower). */
+    var stars by mutableIntStateOf(0)
+        private set
+    var score by mutableIntStateOf(0)
+        private set
+
+    /** Paused by Esc or the Pause button. Nothing moves. */
+    var paused by mutableStateOf(false)
+        private set
+
+    /** Crouched low: you walk slower and the cup stays steadier. */
+    var sneaking by mutableStateOf(false)
+        private set
+
+    var apologies = 0
+        private set
+    var bumps = 0
+        private set
+
+    /** Exact boba level, 0..100. Shown only by the cup itself. */
+    var boba = 100f
+        private set
+
+    /** Incremented on every splash (bump, handbag); [lastSplash] says how big. */
+    var splashCount = 0
+        private set
+    var lastSplash = 0f
+        private set
+
+    /** True while tea is pouring out of a tilted or jerked cup. */
+    var spilling = false
+        private set
+
+    /** Your position on the street (real walking + thumbstick). */
+    var playerX = 0f
+        private set
+    var playerZ = 0f
+        private set
+
+
+    /** Brief 0..1 shake after a bump, read by the renderer. */
+    var shake = 0f
+        private set
+
+    var countdown = COUNTDOWN_SECONDS
+        private set
+
+    /** Set when tracking should capture "centre" and "upright" (start of countdown and GO). */
+    var calibrateRequested = true
+
+    private var clock = 0f
+    private var lastQuipTime = -10f
+    private var grandmaIntroduced = false
+    private var cartIntroduced = false
+    private var playTime = 0f
+    private var actGap = 0f
+    private var bestProgress = 0f
+    private var spawnTimer = 0f
+
+    // Smoothed heading for where followers walk, so they don't jitter with every glance.
+    private var headingX = 0f
+    private var headingZ = -1f
+
+    // Bow detector.
+    private var standingHeight = 1.6f
+    private var bowStart = -1f
+    private var bowDeep = false
+    private var bowStartedInAttack = false
+    private var lookX = 0f
+    private var lookZ = -1f
+    private var bowTarget: Npc? = null
+    private var relearnStanding = true
+
+    /** Events since the last [drainEvents]. */
+    private val events = ArrayList<GameEvent>()
+
+    fun drainEvents(): List<GameEvent> = ArrayList(events).also { events.clear() }
+
+    private fun emit(sound: Sound, npc: Npc? = null) {
+        if (events.size < 32) events.add(GameEvent(sound, npc))
+    }
+
+    init {
+        goToTitle()
+    }
+
+    /** Back to the title screen, with a fresh, lively street behind it. */
+    fun goToTitle() {
+        reset()
+        phase = Phase.TITLE
+        message = ""
+    }
+
+    /** Starts (or restarts) a level: the 3-2-1 countdown, then play. */
+    fun startLevel(l: Level = level) {
+        level = l
+        reset()
+        message = when (l.item) {
+            Item.BOBA -> "Hold your boba how you like. That's \"upright\"."
+            Item.GROCERY -> "Big bag, full of oranges. Keep it steady."
+            Item.NOTHING -> "Level ${l.number}: ${l.route}"
+        }
+        phase = Phase.COUNTDOWN
+    }
+
+    fun restart() = startLevel(level)
+
+    /** True while carrying something that can spill. */
+    val carrying: Boolean get() = level.item != Item.NOTHING
+
+    private fun reset() {
+        paused = false
+        npcs.forEach { it.alive = false }
+        boba = 100f
+        score = 0
+        bumps = 0
+        grudges = 0
+        apologies = 0
+        playerX = level.startX
+        playerZ = level.startZ
+        checkpointIndex = 0
+        stars = 0
+        Traffic.reset(level.cars)
+        bestProgress = 0f
+        shake = 0f
+        spilling = false
+        lastQuipTime = -10f
+        grandmaIntroduced = false
+        cartIntroduced = false
+        Obstacles.chairs.forEach { it.reset() }
+        playTime = 0f
+        actGap = 3f
+        spawnTimer = 0f
+        bowStart = -1f
+        bowTarget = null
+        relearnStanding = true
+        countdown = COUNTDOWN_SECONDS
+        calibrateRequested = true
+        // A street already full of life.
+        repeat(level.population - 2) { spawnPasserby(initial = true) }
+    }
+
+    fun togglePause() {
+        if (phase == Phase.PLAYING || phase == Phase.COUNTDOWN) paused = !paused
+    }
+
+    fun update(dt: Float, input: PlayerInput) {
+        if (paused) return
+        clock += dt
+        shake = (shake - dt * 2.5f).coerceAtLeast(0f)
+        for (npc in npcs) npc.boing = (npc.boing - dt * 2f).coerceAtLeast(0f)
+
+        playerX = input.headLocalX
+        playerZ = input.headLocalZ
+        metresLeft = checkpoint?.let { sqrt(sq(playerX - it.x) + sq(playerZ - it.z)).toInt() } ?: 0
+        for ((car, honk) in Traffic.update(dt, playerX, playerZ, phase == Phase.PLAYING)) carEvent(car, honk)
+
+        // Followers' heading eases toward where you look.
+        // (An exact about-turn would never ease round, so snap in that case.)
+        val k = if (headingX * input.forwardX + headingZ * input.forwardZ < -0.9f) 1f else 1f - exp(-1.5f * dt)
+        headingX += (input.forwardX - headingX) * k
+        headingZ += (input.forwardZ - headingZ) * k
+        val hl = sqrt(headingX * headingX + headingZ * headingZ).coerceAtLeast(1e-3f)
+        headingX /= hl
+        headingZ /= hl
+
+        updateChairs(dt)
+        updateBow(input)
+        sneaking = standingHeight - input.headHeight > SNEAK_DROP
+        updateNpcs(dt, input)
+        grudges = npcs.count { it.alive && it.holdsGrudge }
+
+        when (phase) {
+            Phase.COUNTDOWN -> updateCountdown(dt)
+            Phase.PLAYING -> updatePlaying(dt, input)
+            Phase.WON, Phase.LOST -> updateResults()
+            Phase.TITLE -> updateSpawns(dt) // the street lives behind the title screen
+        }
+    }
+
+    private fun updateResults() {
+        spilling = false
+    }
+
+    private fun updateCountdown(dt: Float) {
+        countdown -= dt
+        if (countdown > 0f) {
+            message = (if (carrying) "Hold your ${level.item.label.lowercase()} steady... " else "Get ready... ") + "${countdown.toInt() + 1}"
+            return
+        }
+        calibrateRequested = true
+        phase = Phase.PLAYING
+        message = level.intro
+    }
+
+    private fun updatePlaying(dt: Float, input: PlayerInput) {
+        playTime += dt
+
+        // 10 points per metre closer to the next checkpoint than you've been before.
+        val progress = checkpointIndex * 1000f - metresLeft
+        if (bestProgress == 0f) bestProgress = progress
+        while (progress > bestProgress + 1f) {
+            bestProgress += 1f
+            score += 10
+        }
+
+        spilling = carrying && (input.cupTiltDeg > SPILL_TILT_DEG || (input.cupSpeed > JERK_SPEED && !sneaking))
+        if (spilling) {
+            boba = (boba - SPILL_PER_SECOND * dt).coerceAtLeast(0f)
+            quip(if (level.item == Item.GROCERY) Lines.grocerySpill.random() else Lines.spill.random())
+        }
+        if (boba <= 0f) {
+            lose(emptied("A stranger slowly claps."))
+            return
+        }
+
+        val cp = checkpoint
+        if (cp != null && sq(playerX - cp.x) + sq(playerZ - cp.z) < CHECKPOINT_RADIUS * CHECKPOINT_RADIUS) {
+            checkpointIndex++
+            score += 100
+            emit(Sound.CHECKPOINT)
+            val next = checkpoint
+            if (next == null) {
+                finish(cp.name)
+                return
+            }
+            bestProgress = checkpointIndex * 1000f - 1000f
+            say("${cp.name}! +100  Next: ${next.name}")
+        }
+
+        updateSpawns(dt)
+        updateScheduler(dt)
+    }
+
+    private fun finish(place: String) {
+        val bonus = if (carrying) boba.toInt() * 10 else 0
+        score += bonus
+        phase = Phase.WON
+        emit(Sound.WIN)
+        spilling = false
+        // Spec stars: 1 finish; 2 item 50+ (level 1: at most 2 followers); 3 also at most 1 follower.
+        val second = if (carrying) boba >= 50f else grudges <= 2
+        stars = 1 + (if (second) 1 else 0) + (if (second && grudges <= 1) 1 else 0)
+        Progress.record(level.number, stars)
+        message = when (grudges) {
+            0 -> "$place! Nobody hates you." + if (carrying) " ${level.item.meter} ${boba.toInt()}% (+$bonus)" else ""
+            1 -> "$place! One person is still glaring at you." + if (carrying) " (+$bonus)" else ""
+            else -> "$place! $grudges angry people followed you all the way." + if (carrying) " (+$bonus)" else ""
+        }
+    }
+
+    private fun carEvent(car: Car, honk: Boolean) {
+        if (honk) {
+            emit(Sound.HONK)
+            if (phase == Phase.PLAYING) quip(Lines.honk.random())
+            return
+        }
+        emit(Sound.CAR_NUDGE)
+        if (carrying) splash(CAR_NUDGE_COST.toFloat())
+        say("BEEP! ${Lines.carNudge.random()}" + if (carrying) "  -$CAR_NUDGE_COST" else "")
+        if (carrying && boba <= 0f) lose(emptied("All over the bonnet."))
+    }
+
+    // ---------- The street's population ----------
+
+    private fun updateSpawns(dt: Float) {
+        spawnTimer -= dt
+        if (spawnTimer > 0f) return
+        spawnTimer = 0.8f
+        // Introduce Grandma first, ahead of you, where you can watch her trick.
+        // Each new person is introduced alone, ahead of you.
+        if (level.carts && !cartIntroduced && playTime > 4f) {
+            spawnPasserby(forceKind = Kind.CART, ahead = 8f)
+            cartIntroduced = npcs.any { it.alive && it.kind == Kind.CART }
+            if (cartIntroduced) {
+                say("Squeak... squeak... a Cart Pusher. Jump over or get out of the way.")
+                return
+            }
+        }
+        if (level.grandmas && !grandmaIntroduced && playTime > if (level.carts) 16f else 6f) {
+            grandmaIntroduced = true
+            spawnPasserby(forceKind = Kind.GRANDMA, ahead = 9f)
+            say("Here comes Grandma. Slow... suspiciously slow.")
+            return
+        }
+        val passers = npcs.count { it.alive && it.role == Role.PASSERBY }
+        if (passers < level.population) spawnPasserby()
+    }
+
+    /**
+     * Someone walking along a pavement near you: [initial] = anywhere around you at the start,
+     * [ahead] = that far away along a nearby pavement (Grandma's entrance), else just out of the way.
+     */
+    private fun spawnPasserby(initial: Boolean = false, forceKind: Kind? = null, ahead: Float? = null) {
+        val kind = forceKind ?: when {
+            cartIntroduced && Random.nextFloat() < 0.15f -> Kind.CART
+            level.grandmas && grandmaIntroduced && Random.nextFloat() < 0.25f -> Kind.GRANDMA
+            else -> Kind.COMMUTER
+        }
+        val npc = npcs.firstOrNull { !it.alive && it.kind == kind } ?: return
+        // A pavement within reach of you, and a spot along it.
+        val near = CityMap.walkLines.filter { lineDistance(it) < 16f }
+        var line = near.randomOrNull() ?: return
+        fun alongOf(l: CityMap.Line) = (playerX - l.x) * l.dx + (playerZ - l.z) * l.dz
+        val t: Float
+        if (ahead != null) {
+            // Introductions happen where you're looking: take the spot most in front of you.
+            var best = -2f
+            var bestT = 0f
+            for (l in near) for (s in listOf(-1f, 1f)) {
+                val tt = (alongOf(l) + s * ahead).coerceIn(1f, l.length - 1f)
+                val dx = l.x + l.dx * tt - playerX
+                val dz = l.z + l.dz * tt - playerZ
+                val d = sqrt(dx * dx + dz * dz)
+                if (d < 4f || d > 14f) continue
+                val facing = (dx * headingX + dz * headingZ) / d
+                if (facing > best) {
+                    best = facing
+                    line = l
+                    bestT = tt
+                }
+            }
+            if (best < 0.3f) return
+            t = bestT
+        } else {
+            val dist = if (initial) 4f + Random.nextFloat() * 14f else 11f + Random.nextFloat() * 9f
+            t = (alongOf(line) + if (Random.nextBoolean()) dist else -dist).coerceIn(1f, line.length - 1f)
+        }
+        val along = alongOf(line)
+        val x = line.x + line.dx * t
+        val z = line.z + line.dz * t
+        if (sq(x - playerX) + sq(z - playerZ) < 9f) return // never pop up right next to you
+        npc.alive = true
+        npc.role = Role.PASSERBY
+        npc.act = Act.WAIT
+        npc.baseX = line.x
+        npc.baseZ = line.z
+        // Mostly walking toward you, so the street is busy where you are.
+        val toward = if (t < along) 1f else -1f
+        val sign = if (Random.nextFloat() < 0.7f) toward else -toward
+        npc.dirX = line.dx * sign
+        npc.dirZ = line.dz * sign
+        npc.latTarget = (Random.nextFloat() * 2f - 1f) * 1.1f
+        npc.x = x
+        npc.z = z
+        npc.vx = 0f
+        npc.vz = 0f
+        npc.boing = 0f
+        npc.swing = 0f
+        npc.slot = -1
+        npc.turned = false
+        npc.pause = 0f
+        npc.closest = 99f
+        npc.speed = level.walkSpeed * when (kind) {
+            Kind.GRANDMA -> 0.5f
+            Kind.CART -> 0.8f
+            Kind.COMMUTER -> 0.8f + Random.nextFloat() * 0.5f
+        }
+        npc.onPhone = kind == Kind.COMMUTER && Random.nextFloat() < 0.5f
+        npc.colorIndex = Random.nextInt(PALETTE_SIZE)
+        npc.hatIndex = Random.nextInt(HAT_COUNT)
+        npc.yaw = baseYaw(npc)
+    }
+
+    /** How far you are from a pavement line (sideways), or far away if beyond its ends. */
+    private fun lineDistance(l: CityMap.Line): Float {
+        val along = (playerX - l.x) * l.dx + (playerZ - l.z) * l.dz
+        if (along < 0f || along > l.length) return 99f
+        return abs((playerX - l.x) * -l.dz + (playerZ - l.z) * l.dx)
+    }
+
+    private fun updateNpcs(dt: Float, input: PlayerInput) {
+        for (npc in npcs) {
+            if (!npc.alive) continue
+            // Knockback from a shove slides them, whatever they were doing.
+            npc.x += npc.vx * dt
+            npc.z += npc.vz * dt
+            val damp = exp(-4f * dt)
+            npc.vx *= damp
+            npc.vz *= damp
+            when (npc.role) {
+                Role.PASSERBY -> updatePasserby(npc, dt, input)
+                Role.STORMING_OFF -> updateStormingOff(npc, dt)
+                Role.FOLLOWER -> updateFollower(npc, dt, input)
+                Role.ADMIRER -> updateAdmirer(npc, dt)
+                Role.LEAVING -> {
+                    walkAwayFromPlayer(npc, 1.4f, dt)
+                    if (distToPlayer(npc) > 18f) npc.alive = false
+                }
+            }
+            // Nobody walks through buildings or out of town.
+            val (px, pz) = CityMap.pushOut(npc.x, npc.z, 0.3f)
+            if (npc.role == Role.PASSERBY) stepAround(npc, px - npc.x, pz - npc.z)
+            npc.x = px
+            npc.z = pz
+        }
+        separate()
+    }
+
+    private fun updatePasserby(npc: Npc, dt: Float, input: PlayerInput) {
+        val d = distToPlayer(npc)
+        if (d > DESPAWN_DISTANCE) {
+            npc.alive = false
+            return
+        }
+        // Sideways on their pavement: perpendicular to the way they walk.
+        val sideX = -npc.dirZ
+        val sideZ = npc.dirX
+        val lat = (npc.x - npc.baseX) * sideX + (npc.z - npc.baseZ) * sideZ
+        val playerLat = (playerX - npc.baseX) * sideX + (playerZ - npc.baseZ) * sideZ
+        val playerAhead = (playerX - npc.x) * npc.dirX + (playerZ - npc.z) * npc.dirZ
+        var speed = npc.speed
+        if (npc.kind == Kind.GRANDMA && !npc.turned && d < 3.6f && playerAhead > 0f) {
+            // The tell: she stops and looks around... then darts into your path.
+            npc.pause += dt
+            npc.yaw = baseYaw(npc) + 0.6f * kotlin.math.sin(npc.pause * 14f)
+            if (npc.pause < 0.7f) return
+            npc.turned = true
+            npc.latTarget = playerLat
+            npc.speed = 1.0f
+            speed = 1.0f
+        }
+        // People paying attention step aside when you're in their way. Phone zombies and Grandma don't.
+        val close = playerAhead > 0f && playerAhead < 3f
+        if (!npc.onPhone && npc.kind == Kind.COMMUTER && close && abs(playerLat - lat) < 0.8f) {
+            npc.latTarget = playerLat + if (lat >= playerLat) 1.1f else -1.1f
+        }
+        // Drift toward their sideways target (Grandma's is wherever you were standing).
+        val dl = npc.latTarget - lat
+        val rate = if (npc.turned) 2.4f else if (close) 1.2f else 0.4f
+        val step = sign(dl) * minOf(abs(dl), rate * dt)
+        npc.x += npc.dirX * speed * dt + sideX * step
+        npc.z += npc.dirZ * speed * dt + sideZ * step
+        npc.yaw = baseYaw(npc)
+        if (!npc.turned && Random.nextFloat() < dt * 0.15f) npc.latTarget = (Random.nextFloat() * 2f - 1f) * 1.1f
+
+        if (phase != Phase.PLAYING) return
+        if (d < BODY_RADIUS || (npc.kind == Kind.CART && !input.airborne && cartDistance(npc) < CART_REACH)) {
+            bump(npc)
+            return
+        }
+        // Near miss: they came very close and are now moving away.
+        if (d < npc.closest) npc.closest = d
+        if (npc.closest < BODY_RADIUS + NEAR_MISS && d > BODY_RADIUS + 0.4f) {
+            npc.closest = 99f
+            score += 50
+            emit(Sound.NEAR_MISS, npc)
+            say("${Lines.nearMiss.random()}  +50")
+        }
+    }
+
+    private fun baseYaw(npc: Npc) = kotlin.math.atan2(npc.dirX, npc.dirZ)
+
+    private fun updateStormingOff(npc: Npc, dt: Float) {
+        npc.timer += dt
+        if (npc.timer > 0.6f) walkAwayFromPlayer(npc, 1.6f, dt)
+        if (npc.timer < RETURN_DELAY || phase != Phase.PLAYING) return
+        // Back for revenge.
+        val taken = npcs.filter { it.alive && it.role == Role.FOLLOWER }.map { it.slot }
+        val slot = SLOTS.indices.firstOrNull { it !in taken } ?: return
+        npc.role = Role.FOLLOWER
+        npc.act = Act.ARRIVE
+        npc.slot = slot
+        npc.side = sign(SLOTS[slot].first)
+        npc.timer = 0f
+        emit(Sound.RETURN, npc)
+        say(Lines.of(npc.kind, Lines.commuterReturns, Lines.grandmaReturns, Lines.cartReturns))
+    }
+
+    private fun walkAwayFromPlayer(npc: Npc, speed: Float, dt: Float) {
+        val dx = npc.x - playerX
+        val dz = npc.z - playerZ
+        val d = sqrt(dx * dx + dz * dz).coerceAtLeast(1e-3f)
+        npc.x += dx / d * speed * dt
+        npc.z += dz / d * speed * dt
+        npc.yaw = atan2(dx, dz)
+    }
+
+    /** A spot beside you, turned with your (smoothed) heading. */
+    private fun besideYou(sideways: Float, ahead: Float): Pair<Float, Float> {
+        val rx = -headingZ
+        val rz = headingX
+        return (playerX + rx * sideways + headingX * ahead) to (playerZ + rz * sideways + headingZ * ahead)
+    }
+
+    private fun updateFollower(npc: Npc, dt: Float, input: PlayerInput) {
+        val (slotX, slotZ) = SLOTS[npc.slot].let { besideYou(it.first, it.second) }
+        val catchUp = if (distToPlayer(npc) > 6f) 4f else 2.4f
+        npc.timer += dt
+        when (npc.act) {
+            Act.ARRIVE -> if (approach(npc, slotX, slotZ, catchUp, dt)) setAct(npc, Act.WAIT)
+            Act.WAIT -> approach(npc, slotX, slotZ, catchUp, dt)
+            Act.WARN -> {
+                val (tx, tz) = when (npc.kind) {
+                    Kind.GRANDMA -> besideYou(npc.side * 0.8f, 0.6f)
+                    Kind.COMMUTER -> besideYou(npc.side * 1.0f, 0.9f)
+                    Kind.CART -> besideYou(npc.side * 2.6f, 0.4f)
+                }
+                approach(npc, tx, tz, 2.5f, dt)
+                if (npc.kind == Kind.CART && npc.timer >= WARN_SECONDS) {
+                    // Lock the charge at where you are now; moving (or jumping) after this dodges it.
+                    val dx = playerX - npc.x
+                    val dz = playerZ - npc.z
+                    val len = sqrt(dx * dx + dz * dz).coerceAtLeast(1e-3f)
+                    npc.ramX = dx / len
+                    npc.ramZ = dz / len
+                    npc.rammed = false
+                    npc.yaw = atan2(npc.ramX, npc.ramZ)
+                    setAct(npc, Act.ATTACK)
+                    emit(Sound.SQUEAK, npc)
+                    say("CHARGE! MOVE!")
+                } else if (npc.timer >= WARN_SECONDS) {
+                    setAct(npc, Act.ATTACK)
+                    emit(if (npc.kind == Kind.GRANDMA) Sound.WHOOSH else Sound.RANT, npc)
+                    say(if (npc.kind == Kind.GRANDMA) "WHOOSH!" else Lines.rant.random())
+                }
+            }
+            Act.ATTACK -> if (npc.kind == Kind.CART) {
+                npc.x += npc.ramX * RAM_SPEED * dt
+                npc.z += npc.ramZ * RAM_SPEED * dt
+                if (!npc.rammed && !input.airborne && phase == Phase.PLAYING && cartDistance(npc) < CART_REACH) {
+                    npc.rammed = true
+                    emit(Sound.THWACK, npc)
+                    if (carrying) splash(bumpCost.toFloat())
+                    say("CRASH! \"Coming through!\"")
+                    if (carrying && boba <= 0f) lose(emptied("Run over by a shopping cart."))
+                }
+                if (npc.timer >= RAM_SECONDS) {
+                    if (!npc.rammed && phase == Phase.PLAYING) {
+                        score += 50
+                        emit(Sound.DUCKED, npc)
+                    }
+                    setAct(npc, Act.CALM)
+                    calmLine(npc)
+                }
+            } else if (npc.kind == Kind.GRANDMA) {
+                val (tx, tz) = besideYou(npc.side * 0.8f, 0.6f)
+                approach(npc, tx, tz, 2.5f, dt)
+                val before = npc.swing
+                npc.swing = (npc.timer / SWING_SECONDS).coerceAtMost(1f)
+                // The bag crosses your head halfway through the swing.
+                if (before < 0.5f && npc.swing >= 0.5f) handbagReachesHead(npc, input)
+                if (npc.swing >= 1f) {
+                    npc.swing = 0f
+                    setAct(npc, Act.CALM)
+                    calmLine(npc)
+                }
+            } else {
+                val (tx, tz) = besideYou(npc.side * 1.0f, 0.9f)
+                approach(npc, tx, tz, 2.5f, dt)
+                if (npc.timer >= RANT_SECONDS) {
+                    setAct(npc, Act.CALM)
+                    calmLine(npc)
+                }
+            }
+            Act.CALM -> {
+                approach(npc, slotX, slotZ, catchUp, dt)
+                if (npc.timer >= CALM_SECONDS) {
+                    setAct(npc, Act.WAIT)
+                    if (phase == Phase.PLAYING) say(Lines.missedWindow.random())
+                }
+            }
+        }
+        if (!(npc.kind == Kind.CART && npc.act == Act.ATTACK)) facePlayer(npc)
+    }
+
+    private fun calmLine(npc: Npc) {
+        if (phase == Phase.PLAYING) {
+            say(
+                when (npc.kind) {
+                    Kind.GRANDMA -> "Grandma's out of puff. Look at her and BOW!"
+                    Kind.COMMUTER -> "He's run out of words. Look at him and BOW!"
+                    Kind.CART -> "The cart's stopped for breath. Look and BOW!"
+                },
+            )
+        }
+    }
+
+    private fun updateAdmirer(npc: Npc, dt: Float) {
+        npc.timer += dt
+        val (tx, tz) = besideYou(npc.side * 1.0f, 1.8f)
+        approach(npc, tx, tz, 2.4f, dt)
+        facePlayer(npc)
+        if (npc.timer >= ADMIRE_SECONDS) {
+            npc.role = Role.LEAVING
+            if (phase == Phase.PLAYING) say(Lines.admirerLeaves.random())
+        }
+    }
+
+    /** One follower at a time gets to interrupt you. */
+    private fun updateScheduler(dt: Float) {
+        val busy = npcs.any { it.alive && it.role == Role.FOLLOWER && (it.act == Act.WARN || it.act == Act.ATTACK) }
+        if (busy) return
+        actGap -= dt
+        if (actGap > 0f) return
+        val ready = npcs.filter { it.alive && it.role == Role.FOLLOWER && it.act == Act.WAIT && it.timer > 1.5f }
+        val next = ready.maxByOrNull { it.timer } ?: return
+        setAct(next, Act.WARN)
+        emit(Sound.WARN, next)
+        actGap = 2.5f + Random.nextFloat() * 1.5f
+        say(
+            when (next.kind) {
+                Kind.GRANDMA -> "Grandma winds up her handbag... DUCK!"
+                Kind.COMMUTER -> Lines.commuterWarn.random()
+                Kind.CART -> "Squeeeak... the cart is lining you up. GET READY!"
+            },
+        )
+    }
+
+    private fun setAct(npc: Npc, act: Act) {
+        npc.act = act
+        npc.timer = 0f
+    }
+
+    /** Moves toward a spot; true when there. */
+    /** Something in the way (a tree, a table): aim to pass beside it instead of walking into it forever. */
+    private fun stepAround(npc: Npc, pushX: Float, pushZ: Float) {
+        if (pushX * pushX + pushZ * pushZ < 1e-7f) return
+        val sideX = -npc.dirZ
+        val sideZ = npc.dirX
+        val lat = (npc.x - npc.baseX) * sideX + (npc.z - npc.baseZ) * sideZ
+        val pushed = pushX * sideX + pushZ * sideZ
+        // Dead-centre hits have no sideways push, so head back toward the middle of the pavement.
+        val way = if (abs(pushed) > 1e-4f) sign(pushed) else if (lat > 0f) -1f else 1f
+        npc.latTarget = (lat + way * 0.9f).coerceIn(-1.1f, 1.1f)
+    }
+
+    private fun approach(npc: Npc, tx: Float, tz: Float, speed: Float, dt: Float): Boolean {
+        val dx = tx - npc.x
+        val dz = tz - npc.z
+        val d = sqrt(dx * dx + dz * dz)
+        if (d < 0.05f) return true
+        val step = minOf(d, speed * dt)
+        npc.x += dx / d * step
+        npc.z += dz / d * step
+        return false
+    }
+
+    private fun facePlayer(npc: Npc) {
+        npc.yaw = atan2(playerX - npc.x, playerZ - npc.z)
+    }
+
+    /** People don't walk through each other. */
+    private fun separate() {
+        for (i in npcs.indices) {
+            val a = npcs[i]
+            if (!a.alive) continue
+            for (j in i + 1 until npcs.size) {
+                val b = npcs[j]
+                if (!b.alive) continue
+                val dx = b.x - a.x
+                val dz = b.z - a.z
+                val d2 = dx * dx + dz * dz
+                if (d2 > 0.36f || d2 < 1e-6f) continue
+                val d = sqrt(d2)
+                val push = (0.6f - d) * 0.5f
+                a.x -= dx / d * push
+                a.z -= dz / d * push
+                b.x += dx / d * push
+                b.z += dz / d * push
+            }
+        }
+    }
+
+    private fun distToPlayer(npc: Npc) = sqrt(sq(npc.x - playerX) + sq(npc.z - playerZ))
+
+    private fun sq(v: Float) = v * v
+
+    private val bumpCost get() = if (level.item == Item.GROCERY) GROCERY_BUMP_COST else BUMP_COST
+
+    private fun emptied(tail: String) = (if (level.item == Item.GROCERY) "No groceries left. " else "Boba all gone. ") + tail
+
+    /** How far you are from the basket of this person's cart. */
+    private fun cartDistance(npc: Npc): Float {
+        val fx = kotlin.math.sin(npc.yaw)
+        val fz = kotlin.math.cos(npc.yaw)
+        val along = ((playerX - npc.x) * fx + (playerZ - npc.z) * fz).coerceIn(0.5f, 1.4f)
+        return sqrt(sq(playerX - npc.x - fx * along) + sq(playerZ - npc.z - fz * along))
+    }
+
+    /** Café chairs skid when you walk into them, and it costs you a little. */
+    private fun updateChairs(dt: Float) {
+        for (c in Obstacles.chairs) {
+            c.cooldown -= dt
+            val dx = c.x - playerX
+            val dz = c.z - playerZ
+            val d2 = dx * dx + dz * dz
+            if (phase == Phase.PLAYING && d2 < CHAIR_REACH * CHAIR_REACH) {
+                val d = sqrt(d2).coerceAtLeast(1e-3f)
+                c.vx = dx / d * 2.4f
+                c.vz = dz / d * 2.4f
+                c.spin = (Random.nextFloat() - 0.5f) * 8f
+                if (c.cooldown <= 0f) {
+                    c.cooldown = 2.5f
+                    emit(Sound.CLATTER)
+                    if (carrying) splash(CHAIR_COST.toFloat())
+                    say("CLATTER! " + Lines.chair.random() + if (carrying) "  -$CHAIR_COST" else "")
+                    if (carrying && boba <= 0f) lose(emptied("Defeated by a chair."))
+                }
+            }
+            if (abs(c.vx) + abs(c.vz) < 0.05f) continue
+            val (x, z) = CityMap.pushOut(c.x + c.vx * dt, c.z + c.vz * dt, 0.2f)
+            c.x = x
+            c.z = z
+            c.yaw += c.spin * dt
+            val damp = exp(-4f * dt)
+            c.vx *= damp
+            c.vz *= damp
+            c.spin *= damp
+        }
+    }
+
+    // ---------- Bumps, handbags ----------
+
+    private fun bump(npc: Npc) {
+        // Shove them away from you: they stumble.
+        val dx = npc.x - playerX
+        val dz = npc.z - playerZ
+        val d = sqrt(dx * dx + dz * dz).coerceAtLeast(1e-3f)
+        npc.vx = dx / d * 2.6f
+        npc.vz = dz / d * 2.6f
+        npc.boing = 1f
+        bumps++
+        if (carrying) splash(bumpCost.toFloat())
+        emit(Sound.BOING, npc)
+        if (grudges >= MAX_GRUDGES) {
+            npc.role = Role.STORMING_OFF
+            npc.timer = 0f // won't come back: followers only return while playing
+            lose("PUBLIC ENEMY! Four grudges is three too many.")
+            return
+        }
+        npc.role = Role.STORMING_OFF
+        npc.timer = 0f
+        say("BOING! " + Lines.of(npc.kind, Lines.bump, Lines.grandmaBump, Lines.cartBump))
+        if (carrying && boba <= 0f) lose(emptied("Everyone is looking at you."))
+    }
+
+    private fun splash(amount: Float) {
+        emit(Sound.SPLASH)
+        boba = (boba - amount).coerceAtLeast(0f)
+        lastSplash = amount
+        splashCount++
+        shake = 1f
+    }
+
+    private fun handbagReachesHead(npc: Npc, input: PlayerInput) {
+        if (phase != Phase.PLAYING) return
+        val drop = standingHeight - input.headHeight
+        if (drop >= DUCK_DROP) {
+            score += 50
+            emit(Sound.DUCKED, npc)
+            say("Whoosh! Ducked it. +50")
+            return
+        }
+        if (carrying) splash(HANDBAG_COST.toFloat())
+        emit(Sound.THWACK, npc)
+        say("THWACK! ${Lines.handbagHit.random()}")
+        if (carrying && boba <= 0f) lose(emptied("Handbagged into next week."))
+    }
+
+    // ---------- The bow ----------
+
+    /**
+     * Head drops [BOW_DROP] below your standing height and comes back within [BOW_MAX_SECONDS].
+     * Whoever you were looking at when the dip began is the one you bowed to.
+     */
+    private fun updateBow(input: PlayerInput) {
+        if (relearnStanding) {
+            standingHeight = input.headHeight
+            relearnStanding = false
+        }
+        val drop = standingHeight - input.headHeight
+        if (bowStart < 0f) {
+            if (drop < 0.06f) {
+                // Standing: follow the head slowly (people shift, sit down...), remember where you look.
+                standingHeight += (input.headHeight - standingHeight) * 0.05f
+                lookX = input.forwardX
+                lookZ = input.forwardZ
+            } else {
+                bowStart = clock
+                bowDeep = false
+                bowStartedInAttack = npcs.any { it.alive && it.role == Role.FOLLOWER && it.act == Act.ATTACK }
+                bowTarget = pickBowTarget()
+            }
+            return
+        }
+        if (drop >= BOW_DROP) bowDeep = true
+        val held = clock - bowStart
+        if (drop < 0.06f) {
+            if (bowDeep && held <= BOW_MAX_SECONDS) bowed(bowTarget)
+            bowStart = -1f
+            bowTarget = null
+        } else if (held > 12f) {
+            // Stayed down: probably sat down. Accept the new height.
+            standingHeight = input.headHeight
+            bowStart = -1f
+            bowTarget = null
+        }
+    }
+
+    private fun angleTo(npc: Npc): Float {
+        val dx = npc.x - playerX
+        val dz = npc.z - playerZ
+        val len = sqrt(dx * dx + dz * dz).coerceAtLeast(1e-4f)
+        val dot = (dx * lookX + dz * lookZ) / len
+        return Math.toDegrees(acos(dot.coerceIn(-1f, 1f).toDouble())).toFloat()
+    }
+
+    /** A follower you are facing, or else a stranger right in front of you. */
+    private fun pickBowTarget(): Npc? {
+        npcs.filter { it.alive && it.role == Role.FOLLOWER && it.act != Act.ARRIVE && angleTo(it) < FACING_DEG }
+            .minByOrNull { angleTo(it) }?.let { return it }
+        return npcs.filter { it.alive && it.role == Role.PASSERBY && distToPlayer(it) < 5f && angleTo(it) < FLIRT_FACING_DEG }
+            .minByOrNull { angleTo(it) }
+    }
+
+    private fun bowed(target: Npc?) {
+        if (phase != Phase.PLAYING) return
+        when {
+            target == null || !target.alive -> if (!bowStartedInAttack) say(Lines.bowAtNothing.random())
+            target.role == Role.FOLLOWER && target.act == Act.CALM -> forgive(target)
+            target.role == Role.FOLLOWER -> say(if (target.act == Act.WAIT) Lines.tooEarly.random() else "Not now! Wait for the green halo.")
+            target.role == Role.PASSERBY -> flirt(target)
+            else -> say(Lines.bowAtNothing.random())
+        }
+    }
+
+    private fun forgive(npc: Npc) {
+        npc.role = Role.LEAVING
+        npc.timer = 0f
+        apologies++
+        score += 200
+        emit(Sound.FORGIVEN, npc)
+        say(Lines.of(npc.kind, Lines.commuterForgives, Lines.grandmaForgives, Lines.cartForgives) + "  +200")
+    }
+
+    private fun flirt(npc: Npc) {
+        npc.role = Role.ADMIRER
+        npc.timer = 0f
+        val left = npcs.count { it.alive && it.role == Role.FOLLOWER && it.side < 0f }
+        val right = npcs.count { it.alive && it.role == Role.FOLLOWER && it.side > 0f }
+        npc.side = if (left <= right) -1f else 1f
+        emit(Sound.FLIRT, npc)
+        say(Lines.flirt.random())
+    }
+
+    private fun lose(text: String) {
+        emit(Sound.LOSE)
+        phase = Phase.LOST
+        spilling = false
+        message = text
+    }
+
+    private fun say(text: String) {
+        message = text
+        lastQuipTime = clock
+    }
+
+    /** Shows a line without spamming it every frame. */
+    private fun quip(text: String) {
+        if (clock - lastQuipTime > 2.5f) say(text)
+    }
+}
+
+/** Everything people say. Keep it silly, never cruel. */
+private object Lines {
+    fun of(kind: Kind, commuter: List<String>, grandma: List<String>, cart: List<String>): String = when (kind) {
+        Kind.COMMUTER -> commuter
+        Kind.GRANDMA -> grandma
+        Kind.CART -> cart
+    }.random()
+
+    val cartBump = listOf("\"My melons!\"", "\"Mind the cart! MIND THE CART!\"", "\"That's my good wheel!\"")
+    val cartReturns = listOf("Squeak, squeak. The Cart Pusher found you.", "That wheel again. It's following you.")
+    val cartForgives = listOf("\"Aw. Have an orange. No hard feelings.\"", "\"Fine. But my wheel forgives nobody.\"")
+    val grocerySpill = listOf("Your oranges! Steady!", "The bag is swinging!", "Fruit is escaping!")
+    val chair = listOf("The waiter stares.", "\"I was GOING to sit there.\"", "A café gasps.", "The chair did nothing wrong.")
+
+    val bump = listOf(
+        "\"Hey! Watch it!\"",
+        "\"OW! My toe!\"",
+        "\"I will remember your face.\"",
+        "\"Unbelievable. UNBELIEVABLE.\"",
+        "\"Do you MIND?!\"",
+        "\"I'm telling everyone about this.\"",
+        "\"My new shoes!\"",
+        "\"I was ON A CALL!\"",
+    )
+    val grandmaBump = listOf(
+        "\"My hip! You'll be hearing from me, young one!\"",
+        "\"In MY day we said excuse me!\"",
+        "\"I've got a handbag and I'm not afraid to use it.\"",
+    )
+    val nearMiss = listOf("Ooh, close!", "Smooth.", "Excuse me, coming through!", "Like a ninja with boba.", "Nobody saw that.")
+    val spill = listOf("Your boba! Keep it upright!", "Careful, it's sloshing!", "The pearls are escaping!")
+    val grandmaReturns = listOf("Grandma is BACK. With her handbag.", "Grandma followed you. Of course she did.")
+    val commuterReturns = listOf("He followed you. He has things to say.", "Oh no. He's back, and he's been rehearsing.")
+    val commuterWarn = listOf("He takes a deep breath...", "He's winding up a rant...", "Uh oh, he's pointing at you...")
+    val rant = listOf(
+        "\"...AND ANOTHER THING!\"",
+        "\"I have NEVER been so bumped in my LIFE!\"",
+        "\"I'm writing a strongly worded letter!\"",
+    )
+    val handbagHit = listOf("\"Respect your elders!\"", "\"That's for my hip!\"", "\"Manners, dear!\"")
+    val missedWindow = listOf("Too slow. The grudge deepens.", "Missed your chance to apologise.", "They're getting angry again...")
+    val grandmaForgives = listOf(
+        "\"Oh, what lovely manners! Have a sweet, dear.\"",
+        "\"Apology accepted. You remind me of my grandson.\"",
+        "\"Well! Somebody raised you right.\"",
+    )
+    val commuterForgives = listOf(
+        "\"Oh. Well. Apology accepted, I suppose.\"",
+        "\"...Fine. Have a nice day. I mean it.\"",
+        "\"Wow. A real bow. I'm actually touched.\"",
+    )
+    val flirt = listOf(
+        "\"Oh! Are you... bowing at me? How forward!\"",
+        "\"Oh my. Is this how young people flirt now?\"",
+        "\"A bow? For ME? I'll walk with you a while.\"",
+    )
+    val admirerLeaves = listOf("Your admirer waves goodbye.", "\"Call me!\" Your admirer wanders off.")
+    val bowAtNothing = listOf(
+        "You bow at nothing. A pigeon is confused.",
+        "A very polite bow. To no one.",
+        "You bow at the air. The air accepts.",
+    )
+    val honk = listOf("HONK! A driver shakes a fist.", "BEEEP! \"Get out of the road!\"", "Honk honk. You are blocking traffic.")
+    val carNudge = listOf("A car bumper nudges you.", "\"I barely touched you!\"", "The driver mouths SORRY. Ironic.")
+    val tooEarly = listOf("Too early! Wait for the green halo.", "They're still fuming. Wait for the halo.")
+}
