@@ -28,6 +28,8 @@ enum class Act { ARRIVE, WAIT, WARN, ATTACK, CALM }
 
 enum class Face { NEUTRAL, ANGRY, HAPPY, SMITTEN }
 
+enum class Style { WALKER, PHONE, JOGGER, TOURIST }
+
 /** One person. Pooled: [alive] = false means "waiting to be reused". Kind is fixed per pool slot. */
 class Npc(val kind: Kind) {
     var alive = false
@@ -62,6 +64,21 @@ class Npc(val kind: Kind) {
     var ramX = 0f
     var ramZ = 0f
     var rammed = false
+    /** Commuters come in flavours: see [Style]. */
+    var style = Style.WALKER
+    /** Height off the ground and vertical speed, when something has sent them flying. */
+    var airY = 0f
+    var airSpeed = 0f
+    /** Seeing stars after a fall or a whack. */
+    var dazed = 0f
+    /** Telling another pedestrian what they think of them. */
+    var argue = 0f
+    var argueYaw = 0f
+    var clashCooldown = 0f
+    /** Tourists: time to the next photo, and how long the current one lasts. */
+    var photoIn = 0f
+    var photo = 0f
+    val airborne get() = airY > 0f || airSpeed > 0f
     // Grandma passer-by: slow, a suspicious pause, then a sudden turn into your path.
     var turned = false
     var pause = 0f
@@ -69,6 +86,7 @@ class Npc(val kind: Kind) {
     val walking get() = role != Role.FOLLOWER || act == Act.ARRIVE || act == Act.WAIT
     val face: Face
         get() = when {
+            argue > 0f -> Face.ANGRY
             role == Role.ADMIRER -> Face.SMITTEN
             role == Role.LEAVING -> Face.HAPPY
             role == Role.STORMING_OFF -> Face.ANGRY
@@ -105,9 +123,10 @@ class PlayerInput {
 enum class Phase { TITLE, COUNTDOWN, PLAYING, WON, LOST }
 
 /** Things that just happened, for sound (and anything else that reacts). Drained by the renderer. */
-enum class Sound { BOING, SPLASH, WARN, WHOOSH, THWACK, DUCKED, RANT, FORGIVEN, FLIRT, NEAR_MISS, RETURN, WIN, LOSE, HONK, CAR_NUDGE, CHECKPOINT, CLATTER, SQUEAK, REV, LAUNCH }
+enum class Sound { BOING, SPLASH, WARN, WHOOSH, THWACK, DUCKED, RANT, FORGIVEN, FLIRT, NEAR_MISS, RETURN, WIN, LOSE, HONK, CAR_NUDGE, CHECKPOINT, CLATTER, SQUEAK, REV, LAUNCH, CRASH, SHUTTER }
 
-class GameEvent(val sound: Sound, val npc: Npc?)
+/** [x], [z] place a sound that doesn't come from a person. */
+class GameEvent(val sound: Sound, val npc: Npc?, val x: Float = 0f, val z: Float = 0f)
 
 /**
  * Free-roaming street (see SORRY_SPEC.md, reworked with the player): walk from your front door to
@@ -136,7 +155,8 @@ object Game {
     private const val NEAR_MISS = 0.12f
     private const val SPILL_TILT_DEG = 35f
     private const val CART_REACH = 0.45f
-    private const val FLIGHT_SECONDS = 2.4f
+    private const val GRAVITY = 9.8f
+    private const val LAUNCH_UP = 11.5f
     private const val CHAIR_REACH = 0.52f
     private const val JERK_SPEED = 1.8f
     private const val SPILL_PER_SECOND = 10f
@@ -240,16 +260,63 @@ object Game {
     private var maniacTimer = 0f
     private var wasOnRoad = false
 
-    /** Seconds since a reckless driver sent you flying, or -1. The results wait until you land. */
-    private var flight = -1f
+    /** You, thrown about: velocity along the street, height and vertical speed. */
+    private var kickX = 0f
+    private var kickZ = 0f
+    private var airY = 0f
+    private var airSpeed = 0f
+    private var bounced = false
     var flying by mutableStateOf(false)
         private set
 
-    /** How high above the street you are while flying; [full] is the whole cartoon arc. */
-    fun launchHeight(full: Boolean): Float {
-        if (flight < 0f) return 0f
-        val p = (flight / FLIGHT_SECONDS).coerceIn(0f, 1f)
-        return (if (full) 9f else 1.2f) * 4f * p * (1f - p)
+    /** How high above the street you are; [full] is the whole cartoon arc, otherwise a gentle lift. */
+    fun launchHeight(full: Boolean): Float = if (full) airY else airY * 0.18f
+
+    /** Thrown by a car going along ([vx], [vz]): you carry on that way, up, and come down again. */
+    private fun throwPlayer(vx: Float, vz: Float, awayX: Float, awayZ: Float) {
+        val speed = sqrt(vx * vx + vz * vz).coerceAtLeast(1e-3f)
+        val away = sqrt(awayX * awayX + awayZ * awayZ).coerceAtLeast(1e-3f)
+        kickX = vx / speed * 11f + awayX / away * 2.5f
+        kickZ = vz / speed * 11f + awayZ / away * 2.5f
+        airSpeed = LAUNCH_UP
+        bounced = false
+        flying = true
+    }
+
+    /**
+     * Where the thrown player moves this frame (street space). Gravity pulls you down, one small
+     * bounce, then you skid to a stop. [full] is false in VR: much shorter, for comfort.
+     */
+    fun motion(dt: Float, full: Boolean): Pair<Float, Float> {
+        if (paused) return 0f to 0f
+        if (flying) {
+            airSpeed -= GRAVITY * dt
+            airY += airSpeed * dt
+            if (airY <= 0f) {
+                airY = 0f
+                if (!bounced) {
+                    bounced = true
+                    airSpeed = -airSpeed * 0.3f
+                    kickX *= 0.45f
+                    kickZ *= 0.45f
+                    shake = 1f
+                    emit(Sound.BOING)
+                } else {
+                    airSpeed = 0f
+                    flying = false
+                }
+            }
+        } else {
+            val grip = exp(-6f * dt)
+            kickX *= grip
+            kickZ *= grip
+            if (abs(kickX) + abs(kickZ) < 0.05f) {
+                kickX = 0f
+                kickZ = 0f
+            }
+        }
+        val scale = if (full) 1f else 0.3f
+        return kickX * scale * dt to kickZ * scale * dt
     }
     private var playTime = 0f
     private var actGap = 0f
@@ -275,8 +342,8 @@ object Game {
 
     fun drainEvents(): List<GameEvent> = ArrayList(events).also { events.clear() }
 
-    private fun emit(sound: Sound, npc: Npc? = null) {
-        if (events.size < 32) events.add(GameEvent(sound, npc))
+    private fun emit(sound: Sound, npc: Npc? = null, x: Float = 0f, z: Float = 0f) {
+        if (events.size < 32) events.add(GameEvent(sound, npc, x, z))
     }
 
     init {
@@ -328,7 +395,10 @@ object Game {
         cartIntroduced = false
         maniacTimer = 14f
         wasOnRoad = false
-        flight = -1f
+        kickX = 0f
+        kickZ = 0f
+        airY = 0f
+        airSpeed = 0f
         flying = false
         Obstacles.chairs.forEach { it.reset() }
         playTime = 0f
@@ -351,20 +421,14 @@ object Game {
     fun update(dt: Float, input: PlayerInput) {
         if (paused) return
         clock += dt
-        if (flight >= 0f) {
-            flight += dt
-            if (flight >= FLIGHT_SECONDS) {
-                flight = -1f
-                flying = false
-            }
-        }
         shake = (shake - dt * 2.5f).coerceAtLeast(0f)
         for (npc in npcs) npc.boing = (npc.boing - dt * 2f).coerceAtLeast(0f)
 
         playerX = input.headLocalX
         playerZ = input.headLocalZ
         metresLeft = checkpoint?.let { sqrt(sq(playerX - it.x) + sq(playerZ - it.z)).toInt() } ?: 0
-        for (e in Traffic.update(dt, playerX, playerZ, phase == Phase.PLAYING)) carEvent(e)
+        for (hit in Traffic.update(dt, playerX, playerZ, phase == Phase.PLAYING)) carEvent(hit)
+        carsHitPeople()
 
         // Followers' heading eases toward where you look.
         // (An exact about-turn would never ease round, so snap in that case.)
@@ -478,24 +542,130 @@ object Game {
         }
     }
 
-    private fun carEvent(event: CarEvent) {
-        if (event == CarEvent.HONK) {
+    private fun carEvent(hit: CarHit) {
+        val car = hit.car
+        if (hit.event == CarEvent.HONK) {
             emit(Sound.HONK)
             if (phase == Phase.PLAYING) quip(Lines.honk.random())
             return
         }
-        if (event == CarEvent.LAUNCH) {
+        if (hit.event == CarEvent.CRASH) {
+            emit(Sound.CRASH, x = car.x, z = car.z)
+            if (phase == Phase.PLAYING && sq(car.x - playerX) + sq(car.z - playerZ) < 900f) say("CRUNCH! " + Lines.crash.random())
+            return
+        }
+        if (hit.event == CarEvent.LAUNCH) {
             if (carrying) splash(100f)
             emit(Sound.LAUNCH)
-            flight = 0f
-            flying = true
+            throwPlayer(car.velX, car.velZ, playerX - car.x, playerZ - car.z)
             lose(Lines.launched.random())
             return
         }
+        // A bumper nudge shoves you back the way the car was going.
+        kickX = car.line.dx * 5f
+        kickZ = car.line.dz * 5f
         emit(Sound.CAR_NUDGE)
         if (carrying) splash(CAR_NUDGE_COST.toFloat())
         say("BEEP! ${Lines.carNudge.random()}" + if (carrying) "  -$CAR_NUDGE_COST" else "")
         if (carrying && boba <= 0f) lose(emptied("All over the bonnet."))
+    }
+
+    // ---------- Chaos ----------
+
+    /** Anything moving fast throws people the way it was going. */
+    private fun carsHitPeople() {
+        for (car in Traffic.cars) {
+            if (!car.alive || car.pace < 3f) continue
+            for (npc in npcs) {
+                if (!npc.alive || npc.airborne || npc.dazed > 0f) continue
+                val dx = npc.x - car.x
+                val dz = npc.z - car.z
+                if (dx * dx + dz * dz > 1.7f * 1.7f) continue
+                val d = sqrt(dx * dx + dz * dz).coerceAtLeast(0.1f)
+                val power = if (car.pace > 9f) 0.6f else 0.3f
+                fling(npc, car.velX * power + dx / d * 3f, car.velZ * power + dz / d * 3f, if (car.pace > 9f) 6f else 3f)
+            }
+        }
+    }
+
+    private fun fling(npc: Npc, vx: Float, vz: Float, up: Float) {
+        npc.vx = vx
+        npc.vz = vz
+        npc.airSpeed = up
+        npc.argue = 0f
+        npc.photo = 0f
+        npc.boing = 1f
+        emit(Sound.BOING, npc)
+    }
+
+    /** Two people walked into each other. What happens depends on who they are. */
+    private fun clash(a: Npc, b: Npc, nx: Float, nz: Float) {
+        a.clashCooldown = 7f
+        b.clashCooldown = 7f
+        val near = distToPlayer(a) < 9f && phase == Phase.PLAYING
+        val cart = if (a.kind == Kind.CART) a else if (b.kind == Kind.CART) b else null
+        val grandma = if (a.kind == Kind.GRANDMA) a else if (b.kind == Kind.GRANDMA) b else null
+        fun awayFrom(one: Npc) = if (one === a) nx to nz else -nx to -nz
+        if (cart != null) {
+            val other = if (cart === a) b else a
+            val (x, z) = awayFrom(cart)
+            fling(other, x * 3.5f, z * 3.5f, 3.5f)
+            if (near) quip("The Cart Pusher ploughs through. Somebody is airborne.")
+        } else if (grandma != null) {
+            val other = if (grandma === a) b else a
+            val (x, z) = awayFrom(grandma)
+            other.vx = x * 3f
+            other.vz = z * 3f
+            other.dazed = 2f
+            other.boing = 1f
+            argueWith(grandma, other, 1.8f)
+            emit(Sound.THWACK, grandma)
+            if (near) quip("Grandma handbags a stranger. She shows no mercy.")
+        } else {
+            for (one in listOf(a, b)) {
+                val (x, z) = awayFrom(one)
+                one.vx = -x * 1.8f
+                one.vz = -z * 1.8f
+                one.boing = 1f
+                // Joggers bounce off and keep going; everyone else stops to discuss it.
+                if (one.style != Style.JOGGER) argueWith(one, if (one === a) b else a, 2.2f)
+            }
+            emit(Sound.BOING, a)
+            emit(Sound.RANT, b)
+            if (near) quip(Lines.clash.random())
+        }
+    }
+
+    private fun argueWith(one: Npc, other: Npc, seconds: Float) {
+        one.argue = seconds
+        one.argueYaw = atan2(other.x - one.x, other.z - one.z)
+    }
+
+    /** Flying, seeing stars or arguing: busy with that instead of their usual business. */
+    private fun updateMishap(npc: Npc, dt: Float): Boolean {
+        if (npc.airborne) {
+            npc.airSpeed -= GRAVITY * dt
+            npc.airY += npc.airSpeed * dt
+            if (npc.airY <= 0f) {
+                npc.airY = 0f
+                npc.airSpeed = 0f
+                npc.vx *= 0.3f
+                npc.vz *= 0.3f
+                npc.dazed = 2.5f
+                npc.boing = 1f
+            }
+            return true
+        }
+        if (npc.dazed > 0f) {
+            npc.dazed -= dt
+            return true
+        }
+        if (npc.argue > 0f) {
+            npc.argue -= dt
+            npc.yaw = npc.argueYaw
+            return true
+        }
+        return false
     }
 
     // ---------- The street's population ----------
@@ -638,7 +808,21 @@ object Game {
             Kind.CART -> 0.8f
             Kind.COMMUTER, Kind.DAD -> 0.8f + Random.nextFloat() * 0.5f
         }
-        npc.onPhone = kind == Kind.COMMUTER && Random.nextFloat() < 0.5f
+        npc.style = if (kind != Kind.COMMUTER) Style.WALKER else when (Random.nextInt(10)) {
+            in 0..3 -> Style.PHONE
+            4, 5 -> Style.JOGGER
+            6, 7 -> Style.TOURIST
+            else -> Style.WALKER
+        }
+        if (npc.style == Style.JOGGER) npc.speed *= 2.2f
+        npc.onPhone = npc.style == Style.PHONE
+        npc.airY = 0f
+        npc.airSpeed = 0f
+        npc.dazed = 0f
+        npc.argue = 0f
+        npc.clashCooldown = 2f
+        npc.photo = 0f
+        npc.photoIn = 2f + Random.nextFloat() * 4f
         npc.colorIndex = Random.nextInt(PALETTE_SIZE)
         npc.hatIndex = Random.nextInt(HAT_COUNT)
         npc.yaw = baseYaw(npc)
@@ -654,13 +838,16 @@ object Game {
     private fun updateNpcs(dt: Float, input: PlayerInput) {
         for (npc in npcs) {
             if (!npc.alive) continue
+            npc.clashCooldown -= dt
             // Knockback from a shove slides them, whatever they were doing.
             npc.x += npc.vx * dt
             npc.z += npc.vz * dt
-            val damp = exp(-4f * dt)
-            npc.vx *= damp
-            npc.vz *= damp
-            when (npc.role) {
+            if (!npc.airborne) {
+                val damp = exp(-4f * dt)
+                npc.vx *= damp
+                npc.vz *= damp
+            }
+            if (!updateMishap(npc, dt)) when (npc.role) {
                 Role.PASSERBY -> updatePasserby(npc, dt, input)
                 Role.STORMING_OFF -> updateStormingOff(npc, dt)
                 Role.FOLLOWER -> updateFollower(npc, dt, input)
@@ -679,7 +866,8 @@ object Game {
                 }
             }
             // Nobody walks through buildings or out of town.
-            val (px, pz) = CityMap.pushOut(npc.x, npc.z, 0.3f)
+            val (bx, bz) = CityMap.pushOut(npc.x, npc.z, 0.3f, props = npc.airY < 1f)
+            val (px, pz) = if (npc.airborne) bx to bz else Traffic.pushOut(bx, bz, 0.3f)
             if (npc.role == Role.PASSERBY) stepAround(npc, px - npc.x, pz - npc.z)
             npc.x = px
             npc.z = pz
@@ -701,6 +889,25 @@ object Game {
         val playerLat = (playerX - npc.baseX) * sideX + (playerZ - npc.baseZ) * sideZ
         val playerAhead = (playerX - npc.x) * npc.dirX + (playerZ - npc.z) * npc.dirZ
         var speed = npc.speed
+        if (npc.style == Style.TOURIST) {
+            if (npc.photo > 0f) {
+                npc.photo -= dt
+                // Framing the shot: they step backwards without looking.
+                if (npc.photo < 0.8f) {
+                    npc.x -= npc.dirX * 0.9f * dt
+                    npc.z -= npc.dirZ * 0.9f * dt
+                }
+                if (phase == Phase.PLAYING && d < BODY_RADIUS) bump(npc)
+                return
+            }
+            npc.photoIn -= dt
+            if (npc.photoIn <= 0f) {
+                npc.photoIn = 4f + Random.nextFloat() * 4f
+                npc.photo = 2.2f
+                emit(Sound.SHUTTER, npc)
+                return
+            }
+        }
         if (npc.kind == Kind.GRANDMA && !npc.turned && d < 3.6f && playerAhead > 0f) {
             // The tell: she stops and looks around... then darts into your path.
             npc.pause += dt
@@ -884,7 +1091,7 @@ object Game {
         if (busy) return
         actGap -= dt
         if (actGap > 0f) return
-        val ready = npcs.filter { it.alive && it.role == Role.FOLLOWER && it.act == Act.WAIT && it.timer > 1.5f }
+        val ready = npcs.filter { it.alive && !it.airborne && it.dazed <= 0f && it.role == Role.FOLLOWER && it.act == Act.WAIT && it.timer > 1.5f }
         val next = ready.maxByOrNull { it.timer } ?: return
         if (next.kind == Kind.DAD) {
             // No attack: the tutorial follower just wants to hear it.
@@ -949,8 +1156,10 @@ object Game {
                 val dx = b.x - a.x
                 val dz = b.z - a.z
                 val d2 = dx * dx + dz * dz
-                if (d2 > 0.36f || d2 < 1e-6f) continue
+                if (d2 > 0.36f || d2 < 1e-6f || a.airborne || b.airborne) continue
                 val d = sqrt(d2)
+                val strangers = a.role == Role.PASSERBY && b.role == Role.PASSERBY && a.kind != Kind.DAD && b.kind != Kind.DAD
+                if (strangers && a.clashCooldown <= 0f && b.clashCooldown <= 0f && a.dazed <= 0f && b.dazed <= 0f) clash(a, b, dx / d, dz / d)
                 val push = (0.6f - d) * 0.5f
                 a.x -= dx / d * push
                 a.z -= dz / d * push
@@ -1176,6 +1385,8 @@ private object Lines {
         "YEET! You and your shopping are now airborne.",
         "You flew. The driver didn't even look up from their phone.",
     )
+    val crash = listOf("That'll buff out.", "Somebody's insurance just cried.", "Parallel parking, advanced level.")
+    val clash = listOf("\"YOU bumped ME!\"", "Two strangers are having words.", "\"Eyes! Use them!\"", "Not your fault, for once.")
     val cartBump = listOf("\"My melons!\"", "\"Mind the cart! MIND THE CART!\"", "\"That's my good wheel!\"")
     val cartReturns = listOf("Squeak, squeak. The Cart Pusher found you.", "That wheel again. It's following you.")
     val cartForgives = listOf("\"Aw. Have an orange. No hard feelings.\"", "\"Fine. But my wheel forgives nobody.\"")

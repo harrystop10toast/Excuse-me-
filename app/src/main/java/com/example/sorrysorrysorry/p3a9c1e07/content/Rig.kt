@@ -46,10 +46,10 @@ internal class Rig {
     }
 
     /** Pushes you out of buildings and back inside the town if walking or teleporting took you there. */
-    fun keepInside(headLocal: Vector3) {
+    fun keepInside(headLocal: Vector3, props: Boolean = true) {
         val p = toStreet(flat(headLocal))
-        val (bx, bz) = CityMap.pushOut(p.x, p.z, 0.3f)
-        val (x, z) = Traffic.pushOut(bx, bz, 0.3f)
+        val (bx, bz) = CityMap.pushOut(p.x, p.z, 0.3f, props)
+        val (x, z) = if (props) Traffic.pushOut(bx, bz, 0.3f) else bx to bz
         if (x != p.x || z != p.z) move(Vector3(x - p.x, 0f, z - p.z))
     }
 

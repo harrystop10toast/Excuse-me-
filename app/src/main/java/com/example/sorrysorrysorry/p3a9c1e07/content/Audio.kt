@@ -115,6 +115,8 @@ internal class Audio(private val street: Entity, root: Entity) {
                     play("thwack", at = playerAt)
                     playFlat("launch", 0.9f)
                 }
+                Sound.CRASH -> play("crash", at = Vector3(e.x, 1f, e.z))
+                Sound.SHUTTER -> play("shutter", voice, here)
                 Sound.WIN -> playFlat("win", 0.8f)
                 Sound.LOSE -> playFlat("lose", 0.8f)
             }
@@ -178,7 +180,7 @@ internal class Audio(private val street: Entity, root: Entity) {
 
     private companion object {
         val NAMES = listOf(
-            "boing", "splash", "choir", "whoosh", "thwack", "warn", "swish", "giggle", "rant", "click", "win", "lose", "honk", "chime", "clatter", "squeak", "vroom", "launch", "dad0", "dad1", "dad2",
+            "boing", "splash", "choir", "whoosh", "thwack", "warn", "swish", "giggle", "rant", "click", "win", "lose", "honk", "chime", "clatter", "squeak", "vroom", "launch", "crash", "shutter", "dad0", "dad1", "dad2",
             "grandma0", "grandma1", "grandma2", "commuter0", "commuter1", "commuter2",
             "music_base", "music_drums", "music_lead",
         )

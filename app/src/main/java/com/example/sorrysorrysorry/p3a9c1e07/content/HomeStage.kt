@@ -145,6 +145,12 @@ private class GameScene {
         val input = tracking.input
         val headLocal = Vector3(input.headLocalX, 0f, input.headLocalZ)
         val moving = travel(dt, headLocal)
+        // Whatever threw you also carries you along the street.
+        val (kx, kz) = Game.motion(dt, Settings.isPc)
+        if (kx != 0f || kz != 0f) {
+            rig.move(Vector3(kx, 0f, kz))
+            rig.keepInside(headLocal, props = !Game.flying)
+        }
         street.pose(rig.offset, rig.rotation, null)
         // The game thinks in street space: where you stand and look on the street.
         val onStreet = rig.toStreet(headLocal)

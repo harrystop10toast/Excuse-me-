@@ -153,6 +153,17 @@ for k, f in enumerate([420.0, 300.0, 520.0, 260.0]):
     knock = mix(tone(lambda t, f=f: f, 0.09, "tri", 0.001, 0.07), [x * math.exp(-i / RATE * 90) for i, x in enumerate(noise(0.09))])
     clatter = mix(clatter, pad(knock, k * 0.07))
 write("clatter.wav", clatter, 0.7)
+
+# Car crash: a low crunch with glassy bits afterwards.
+crash = [s * math.exp(-i / (RATE * 0.12)) for i, s in enumerate(lowpass(noise(0.7), lambda t: 2500))]
+crash = mix(crash, tone(lambda t: 90 - 60 * t, 0.35, "sine", 0.002, 0.25))
+for k, f in enumerate([2400, 3300, 2900, 4100]):
+    crash = mix(crash, pad([s * 0.25 for s in tone(lambda t, f=f: f, 0.12, "sine", 0.002, 0.1)], 0.08 + k * 0.06))
+write("crash.wav", crash, 0.9)
+
+# Camera shutter: two quick clicks.
+click = [s * math.exp(-i / (RATE * 0.006)) for i, s in enumerate(noise(0.03))]
+write("shutter.wav", mix(click, pad(click, 0.09)), 0.6)
 # Squeaky cart wheel.
 squeak = tone(lambda t: 1400 + 500 * math.sin(t * 40), 0.18, "tri", 0.02, 0.05)
 write("squeak.wav", squeak + [0.0] * 2000 + squeak, 0.4)

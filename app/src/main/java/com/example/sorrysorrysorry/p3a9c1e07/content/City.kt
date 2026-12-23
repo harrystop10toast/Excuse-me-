@@ -37,6 +37,7 @@ private val X_AXIS = Vector3(1f, 0f, 0f)
  * guidance (a beam over the next checkpoint and an arrow on the ground at your feet).
  */
 internal class City(private val street: Entity, private val overlay: Entity) {
+    private val smoke = ArrayList<List<Mover>>()
     private val carViews = ArrayList<Pair<Mover, UnlitMaterial>>()
     private val carColours = IntArray(Traffic.MAX_CARS + 1) { -1 }
     private val brakeLights = ArrayList<Entity>()
@@ -497,6 +498,13 @@ internal class City(private val street: Entity, private val overlay: Entity) {
                 for (sx in listOf(-0.7f, 0.7f)) e.addChild(shaped(box(0.1f, 0.4f, 0.1f), flame, Vector3(sx, 1.08f, -1.9f), null, null).entity)
                 e.addChild(shaped(box(0.6f, 0.22f, 0.7f), hot, Vector3(0f, 1.52f, -0.1f), null, null).entity)
             }
+            val puffs = List(4) { k ->
+                shaped(sphere(0.28f), glass(Color4(0.35f, 0.35f, 0.4f, 1f), 0.6f), Vector3(0f, 1.6f, 1.2f), null, null).also {
+                    it.entity.enabled = false
+                    e.addChild(it.entity)
+                }
+            }
+            smoke.add(puffs)
             car.moveTo(0f, -50f, 0f)
             street.addChild(e)
             carViews.add(car to body)
@@ -522,7 +530,7 @@ internal class City(private val street: Entity, private val overlay: Entity) {
     }
 
     fun update(time: Float) {
-        updateCars()
+        updateCars(time)
         fronts.chairs.update()
         val cp = Game.checkpoint
         val showRoute = cp != null && (Game.phase == Phase.PLAYING || Game.phase == Phase.COUNTDOWN)
@@ -547,7 +555,7 @@ internal class City(private val street: Entity, private val overlay: Entity) {
         arrow.pose(Vector3(Game.playerX + dx / d * nudge, 0.03f, Game.playerZ + dz / d * nudge), Quat(Y_AXIS, atan2(dx, dz)), if (indoors) Vector3(0.8f, 1f, 0.8f) else Vector3(1.6f, 1f, 1.6f))
     }
 
-    private fun updateCars() {
+    private fun updateCars(time: Float) {
         for ((i, car) in Traffic.cars.withIndex()) {
             val (view, body) = carViews[i]
             if (!car.alive) {
@@ -558,9 +566,17 @@ internal class City(private val street: Entity, private val overlay: Entity) {
                 body.setBaseColor(PALETTE[car.colorIndex])
                 carColours[i] = car.colorIndex
             }
-            val l = car.line
-            val bounce = if (car.speed > 0.5f) 0.015f * sin(car.s * 6f) else 0f
-            view.pose(Vector3(car.x, bounce, car.z), Quat(Y_AXIS, atan2(l.dx, l.dz)), null)
+            val bounce = if (!car.wrecked && car.speed > 0.5f) 0.015f * sin(car.s * 6f) else 0f
+            // Wrecks roll while airborne and settle crooked.
+            val roll = if (!car.wrecked) 0f else if (car.hop > 0f) car.hop * 0.5f else 0.09f
+            view.pose(Vector3(car.x, bounce + car.hop, car.z), Quat(Y_AXIS, car.yaw) * Quat(Z_AXIS, roll), null)
+            for ((k, puff) in smoke[i].withIndex()) {
+                if (puff.entity.enabled != car.wrecked) puff.entity.enabled = car.wrecked
+                if (!car.wrecked) continue
+                val rise = (time * 0.7f + k * 0.25f) % 1f
+                val size = 0.4f + rise * 1.3f
+                puff.pose(Vector3(0.3f * sin(k * 2f), 1.3f + rise * 2.2f, 1.2f), null, Vector3(size, size, size))
+            }
             val on = car.braking || car.speed < 0.5f
             brakeLights[i * 2].enabled = on
             brakeLights[i * 2 + 1].enabled = on

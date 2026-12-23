@@ -5,6 +5,7 @@ import com.example.sorrysorrysorry.p3a9c1e07.game.Face
 import com.example.sorrysorrysorry.p3a9c1e07.game.Kind
 import com.example.sorrysorrysorry.p3a9c1e07.game.Npc
 import com.example.sorrysorrysorry.p3a9c1e07.game.Role
+import com.example.sorrysorrysorry.p3a9c1e07.game.Style
 import com.pico.spatial.core.ecs.Entity
 import com.pico.spatial.core.ecs.ModelComponent
 import com.pico.spatial.core.ecs.TransformComponent
@@ -88,6 +89,11 @@ internal class NpcView(parent: Entity, private val kind: Kind, val voice: Entity
     private val warning = Mover()
     private val heart = Mover()
     private val heldBag = Mover()
+    /** Stars circling a dazed head, a jogger's headband and a tourist's camera. */
+    private val stars = Mover()
+    private val jogging = Entity()
+    private val touring = Entity()
+    private val flash = Mover()
 
     /** Grandma's bag when it leaves her hand to swing at your head; lives in street space. */
     val swingBag = Mover()
@@ -137,6 +143,24 @@ internal class NpcView(parent: Entity, private val kind: Kind, val voice: Entity
             }
         }
 
+        for (i in 0 until 4) {
+            val a = i * PI.toFloat() / 2f
+            stars.entity.addChild(solid(sphere(0.05f), Color4(1f, 0.9f, 0.2f, 1f), 0.26f * cos(a), 0f, 0.26f * sin(a)).entity)
+        }
+        e.addChild(stars.entity)
+        stars.entity.enabled = false
+        if (kind == Kind.COMMUTER) {
+            jogging.addChild(solid(cylinder(0.07f, radius + 0.008f), RED, 0f, 1.57f, 0f).entity)
+            jogging.addChild(solid(cylinder(0.3f, radius + 0.006f), Color4(0.12f, 0.12f, 0.16f, 1f), 0f, 0.4f, 0f).entity) // shorts
+            touring.addChild(solid(box(0.18f, 0.12f, 0.09f), BLACK, 0f, 1.05f, radius + 0.06f).entity)
+            touring.addChild(solid(sphere(0.04f), Color4(0.5f, 0.85f, 1f, 1f), 0f, 1.05f, radius + 0.11f).entity)
+            touring.addChild(solid(cylinder(0.03f, 0.36f), Color4(0.95f, 0.9f, 0.7f, 1f), 0f, 1.63f, 0f).entity) // sun hat brim
+            touring.addChild(solid(cylinder(0.14f, 0.2f), Color4(0.95f, 0.9f, 0.7f, 1f), 0f, 1.71f, 0f).entity)
+            flash.entity.addChild(solid(sphere(0.12f), WHITE, 0f, 0f, 0f).entity)
+            touring.addChild(flash.entity)
+            e.addChild(jogging)
+            e.addChild(touring)
+        }
         if (kind == Kind.CART) buildCart(e)
         if (kind == Kind.DAD) buildDadBits(e, radius)
 
@@ -241,10 +265,17 @@ internal class NpcView(parent: Entity, private val kind: Kind, val voice: Entity
                 bodyMaterial.setBaseColor(PALETTE[npc.colorIndex])
                 shownColour = npc.colorIndex
             }
-            if (npc.hatIndex != shownHat) {
-                hats.forEachIndexed { i, h -> h.enabled = i == npc.hatIndex }
-                shownHat = npc.hatIndex
+            // Joggers and tourists wear their own headgear.
+            val hat = if (npc.style == Style.JOGGER || npc.style == Style.TOURIST) 0 else npc.hatIndex
+            if (hat != shownHat) {
+                hats.forEachIndexed { i, h -> h.enabled = i == hat }
+                shownHat = hat
             }
+            jogging.enabled = npc.style == Style.JOGGER
+            touring.enabled = npc.style == Style.TOURIST
+            // The flash pops just as they start framing the shot.
+            flash.entity.enabled = npc.photo > 1.6f && npc.photo < 1.85f
+            flash.moveTo(0f, 1.05f, 0.45f)
             val phoneOut = npc.onPhone && npc.role == Role.PASSERBY
             if (phoneOut != shownPhone) {
                 phone?.enabled = phoneOut
@@ -263,24 +294,33 @@ internal class NpcView(parent: Entity, private val kind: Kind, val voice: Entity
             shownFlags = flags
         }
 
-        val walk = time * 7f + index
+        val jog = npc.style == Style.JOGGER && npc.role == Role.PASSERBY
+        val walk = time * (if (jog) 13f else 7f) + index
         val stormy = npc.role == Role.STORMING_OFF || npc.act == Act.WARN
         val hop = when {
             stormy -> 0.1f * abs(sin(time * 14f))
+            jog -> 0.13f * abs(sin(walk))
             npc.walking -> 0.03f * abs(sin(walk))
             else -> 0f
         }
         // Waddle; Grandma shakes with rage while winding up.
         var lean = 0.07f * sin(walk)
         if (npc.kind == Kind.GRANDMA && npc.act == Act.WARN && npc.role == Role.FOLLOWER) lean = 0.12f * sin(time * 40f)
-        val rotation = Quat(Y_AXIS, npc.yaw) * Quat(Z_AXIS, lean)
+        // Thrown people tumble head over heels, then lie where they land until the stars stop.
+        val down = !npc.airborne && npc.dazed > 0f && npc.airY == 0f && npc.role == Role.PASSERBY && npc.kind != Kind.GRANDMA
+        val pitch = if (npc.airborne) time * 11f + index else if (down) -(PI / 2).toFloat() * (npc.dazed / 0.5f).coerceAtMost(1f) else 0f
+        val rotation = Quat(Y_AXIS, npc.yaw) * Quat(X_AXIS, pitch) * Quat(Z_AXIS, if (pitch != 0f) 0f else lean)
         // Boing: squash and stretch around the feet that settles.
         val b = npc.boing
         val s = 1f + 0.35f * b * sin(b * 18f)
         val sideScale = 1f / sqrt(s.coerceAtLeast(0.3f))
-        root.pose(Vector3(npc.x, hop, npc.z), rotation, Vector3(sideScale, s, sideScale))
+        val lift = if (npc.airborne) npc.airY + 0.4f else if (down) 0.25f else hop
+        root.pose(Vector3(npc.x, lift, npc.z), rotation, Vector3(sideScale, s, sideScale))
 
         val top = height + 0.25f
+        val seeingStars = npc.dazed > 0f
+        if (stars.entity.enabled != seeingStars) stars.entity.enabled = seeingStars
+        if (seeingStars) stars.pose(Vector3(0f, top - 0.1f, 0f), Quat(Y_AXIS, time * 6f), null)
         if (npc.showHalo) halo.pose(Vector3(0f, top, 0f), Quat(Y_AXIS, time * 2f), null)
         if (npc.showWarning) warning.moveTo(0f, top + 0.15f + 0.05f * sin(time * 12f), 0f)
         if (npc.showHeart) heart.pose(Vector3(0f, top + 0.1f + 0.06f * sin(time * 5f), 0f), Quat(Y_AXIS, sin(time * 3f) * 0.4f), Vector3(1f + 0.15f * abs(sin(time * 6f)), 1f + 0.15f * abs(sin(time * 6f)), 1f))

@@ -23,6 +23,7 @@ python3 tools/make_sounds.py app/src/main/assets/audio
 | clatter.wav, squeak.wav | Café chair knocked, cart wheel |
 | vroom.wav, launch.wav | Reckless driver, being launched |
 | dad0-2.wav | Sleepy Dad yawning |
+| crash.wav, shutter.wav | Cars crashing, a tourist's camera |
 | music_base.wav, music_drums.wav, music_lead.wav | Music loop in three layers (busier with each follower) |
 
 ## 3D art

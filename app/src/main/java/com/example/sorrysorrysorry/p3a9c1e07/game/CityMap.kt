@@ -73,9 +73,9 @@ object CityMap {
      * Moves a point of [radius] out of any building block and back inside the town boundary.
      * Returns the corrected (x, z).
      */
-    fun pushOut(x: Float, z: Float, radius: Float): Pair<Float, Float> {
+    fun pushOut(x: Float, z: Float, radius: Float, props: Boolean = true): Pair<Float, Float> {
         if (x > HouseMap.EDGE) return HouseMap.pushOut(x, z, radius)
-        val (ox, oz) = Obstacles.pushOut(x, z, radius)
+        val (ox, oz) = if (props) Obstacles.pushOut(x, z, radius) else x to z
         var px = ox.coerceIn(MIN_X + radius, MAX_X - radius)
         var pz = oz.coerceIn(MIN_Z + radius, MAX_Z - radius)
         for (lot in lots) {
