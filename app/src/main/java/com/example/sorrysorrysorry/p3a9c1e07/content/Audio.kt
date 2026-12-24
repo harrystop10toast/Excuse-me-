@@ -127,6 +127,11 @@ internal class Audio(private val street: Entity, root: Entity) {
                 Sound.PALM -> playFlat("swish", 0.7f)
                 Sound.SKID -> play("skid", at = Vector3(e.x, 0.5f, e.z))
                 Sound.SHUTTER -> play("shutter", voice, here)
+                Sound.BARK -> play("bark", at = Vector3(e.x, 0.5f, e.z))
+                Sound.SIREN -> play("siren", voice, here)
+                Sound.DRUM -> play("drum", voice, here)
+                Sound.CYMBAL -> play("cymbal", voice, here)
+                Sound.SNORE -> play("snore", voice, here)
                 Sound.WIN -> playFlat("win", 0.8f)
                 Sound.LOSE -> playFlat("lose", 0.8f)
             }
@@ -150,10 +155,18 @@ internal class Audio(private val street: Entity, root: Entity) {
     }
 
     private fun voiceName(npc: Npc) = when (npc.kind) {
-        Kind.GRANDMA -> "grandma" + Random.nextInt(3)
-        Kind.COMMUTER -> "commuter" + Random.nextInt(3)
+        Kind.GRANDMA, Kind.MUM -> "grandma" + Random.nextInt(3)
         Kind.CART -> "squeak"
         Kind.DAD -> "dad" + Random.nextInt(3)
+        Kind.DOG -> "bark"
+        Kind.SLEEPWALKER -> "snore"
+        Kind.STRETCHER -> "siren"
+        Kind.BAND -> "drum"
+        Kind.MASCOT -> "honk"
+        Kind.KID -> "giggle"
+        // A mime, of course, has nothing to say.
+        Kind.MIME -> "swish"
+        else -> "commuter" + Random.nextInt(3)
     }
 
     /** Music: base always, drums with 1+ grudges, lead with 2+, faster at 3. */
@@ -190,7 +203,7 @@ internal class Audio(private val street: Entity, root: Entity) {
 
     private companion object {
         val NAMES = listOf(
-            "boing", "splash", "choir", "whoosh", "thwack", "warn", "swish", "giggle", "rant", "click", "win", "lose", "honk", "chime", "clatter", "squeak", "vroom", "launch", "crash", "shutter", "skid", "dad0", "dad1", "dad2",
+            "boing", "splash", "choir", "whoosh", "thwack", "warn", "swish", "giggle", "rant", "click", "win", "lose", "honk", "chime", "clatter", "squeak", "vroom", "launch", "crash", "shutter", "skid", "bark", "siren", "drum", "cymbal", "snore", "dad0", "dad1", "dad2",
             "grandma0", "grandma1", "grandma2", "commuter0", "commuter1", "commuter2",
             "music_base", "music_drums", "music_lead",
         )

@@ -67,12 +67,19 @@ private class Puddle(val mover: Mover) {
  * puddles (and the odd escaped pearl) that stay on the street.
  */
 internal class BobaCup(rootSpace: Entity, private val street: Entity) {
+    /** Carried things other than boba and groceries are built the first time a level needs them. */
     private val cup = Mover()
     private val tea = Mover()
     private val bag = Mover()
     private val bagOranges = ArrayList<Entity>()
     private val loose = ArrayList<Orange>()
     private var grocery = false
+    private var item = Item.BOBA
+    private val rootSpace = rootSpace
+    private var load: Load? = null
+    private val loads = HashMap<Item, Load>()
+    private val scraps = ArrayList<Orange>()
+    private var nextScrap = 0
     private val drops = ArrayList<Drop>()
     private val puddles = ArrayList<Puddle>()
     private val restingPearls = ArrayList<Mover>()
@@ -129,6 +136,13 @@ internal class BobaCup(rootSpace: Entity, private val street: Entity) {
 
     /** Shows the cup, the grocery bag, or neither (levels where you carry nothing). */
     fun setCarried(item: Item) {
+        if (item != this.item) {
+            load?.entity?.enabled = false
+            load = loads[item] ?: buildLoad(item)?.also { loads[item] = it; rootSpace.addChild(it.entity) }
+            load?.entity?.enabled = true
+            load?.shown = -1
+            this.item = item
+        }
         grocery = item == Item.GROCERY
         val showCup = item == Item.BOBA
         if (cup.entity.enabled != showCup) cup.entity.enabled = showCup
@@ -160,6 +174,8 @@ internal class BobaCup(rootSpace: Entity, private val street: Entity) {
         puddles.forEach { it.used = false; it.mover.moveTo(0f, -50f, 0f) }
         restingPearls.forEach { it.moveTo(0f, -50f, 0f) }
         loose.forEach { it.used = false; it.mover.moveTo(0f, -50f, 0f) }
+        scraps.forEach { it.used = false; it.mover.moveTo(0f, -50f, 0f) }
+        load?.shown = -1
         shownLevel = 100f
     }
 
@@ -173,6 +189,11 @@ internal class BobaCup(rootSpace: Entity, private val street: Entity) {
         cup.pose(position, tilt * wobble, null)
         if (grocery) {
             updateBag(dt, position, tilt * wobble, boba, spilling, toStreet)
+            return
+        }
+        val carried = load
+        if (carried != null) {
+            updateLoad(carried, dt, position, tilt * wobble, boba, spilling, toStreet)
             return
         }
         shownLevel += (boba - shownLevel) * (1f - exp(-3f * dt))
@@ -210,6 +231,49 @@ internal class BobaCup(rootSpace: Entity, private val street: Entity) {
         for (o in loose) if (o.used) o.fly(dt)
     }
 
+    private fun updateLoad(l: Load, dt: Float, position: Vector3, rotation: Quat, boba: Float, spilling: Boolean, toStreet: (Vector3) -> Vector3) {
+        val mover = l.entity
+        val t = com.pico.spatial.core.ecs.TransformComponent()
+        t.position = position
+        t.quaternion = rotation
+        t.scaleVector = Vector3(0.5f, 0.5f, 0.5f)
+        mover.components.set(t)
+        l.show(boba)
+        val water = l.water
+        if (water != null) {
+            val f = (boba / 100f).coerceIn(0.1f, 1f)
+            water.pose(Vector3(0f, -0.05f + 0.07f * f, 0f), null, Vector3(1f, 0.75f * f, 1f))
+        }
+        streamTimer -= dt
+        if (spilling && boba > 1f && streamTimer <= 0f) {
+            streamTimer = if (water != null) 0.08f else 0.45f
+            scatter(l, toStreet(position + Vector3(0f, 0.04f, 0f)), 1)
+        }
+        for (s in scraps) if (s.used) s.fly(dt)
+        for (d in drops) if (d.alive) fly(d, dt)
+        for (p in puddles) {
+            if (!p.used || p.radius >= p.target) continue
+            p.radius = minOf(p.target, p.radius + dt * 0.6f)
+            p.mover.pose(Vector3(p.x, 0.012f, p.z), null, Vector3(p.radius, 1f, p.radius * 0.85f))
+        }
+    }
+
+    /** Bits of whatever you're carrying, flung onto the floor where they stay. */
+    private fun scatter(l: Load, from: Vector3, count: Int) {
+        repeat(count) {
+            val s = if (scraps.size < 24) {
+                Orange(Mover().also { m -> street.addChild(m.entity) }).also { s -> scraps.add(s) }
+            } else {
+                scraps[nextScrap++ % scraps.size]
+            }
+            s.mover.entity.components.set(ModelComponent(sphere(0.028f), scrapMaterial(l.scraps)))
+            s.used = true
+            s.pos = from
+            s.vel = Vector3(jitter(1.3f), 0.8f + Random.nextFloat() * 1.2f, jitter(1.3f))
+            s.mover.moveTo(from.x, from.y, from.z)
+        }
+    }
+
     private fun roll(from: Vector3, count: Int) {
         repeat(count) {
             val o = loose.firstOrNull { !it.used } ?: loose[Random.nextInt(loose.size)]
@@ -222,6 +286,11 @@ internal class BobaCup(rootSpace: Entity, private val street: Entity) {
     /** A bump: tea bursts out of the cup (or oranges leap out of the bag), more for a bigger hit. */
     fun splash(amount: Float, cupTopStreet: Vector3) {
         jolt = 1f
+        val carried = load
+        if (carried != null) {
+            scatter(carried, cupTopStreet, (amount / 4f).toInt().coerceIn(3, 10))
+            return
+        }
         if (grocery) {
             roll(cupTopStreet, (amount / 7f).toInt().coerceIn(1, 4))
             return

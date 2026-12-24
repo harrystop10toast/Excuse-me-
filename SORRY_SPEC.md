@@ -123,4 +123,24 @@ Mini map: just a flat board with a winding line, a dot for you and an icon for t
 So basically you do the entire job yes
 And literally just make it funny for a peak project for a casual game
 
+### Levels 4 to 10 and Endless (23 Dec 2026)
 
+- Each of levels 4 to 10 has its own place (park, fair, school, pet-shop street, hospital, office, night market), built in code. Routes end at checkpoints; there is no route timer.
+- All the carried items and people in the tables are in. The load itself is the meter: eggs, balloons, books, candles and tiers disappear as you lose it.
+- "Both hands busy" (protein shake) means the load is twice as easy to spill for 10 seconds.
+- Endless runs round the town with everyone, 5% faster every 20 seconds, and keeps a best score.
+- Testing switch: `Progress.UNLOCK_ALL` in `game/Levels.kt` opens every level. Set it to false before submitting.
+
+### Trial: pass the blame (Level 2 only, 23 Dec 2026)
+
+- On a bump you have 1.5 s to say sorry (B on PC, a quick nod in VR). In time: they grumble and leave.
+- Too slow: they chase you and swat. Lead them into another person, a car or street furniture and they blame that instead.
+- Passers-by who wander into an argument join it (x3 street brawl and up), for more points.
+- Grandma sits down at any seat. A bow to a worn-out chaser is an optional bonus.
+- Turned on by `blame = true` in `game/Levels.kt`. The other levels still use the grudge and bow rules.
+
+
+### Harder crowds (23 Dec 2026)
+
+- Crowds grow from 16 people on Level 2 to 34 on Level 10, walk faster each level, and fewer of them step aside. Some drift into your path.
+- The Mascot is huge and knocks people flying. The Gym Guy, Stretcher Team and Mime are bigger too.

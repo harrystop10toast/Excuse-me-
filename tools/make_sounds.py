@@ -182,3 +182,24 @@ write("launch.wav", tone(lambda t: 300 + 1500 * math.sin(math.pi * min(t, 2.2) /
 # Sleepy Dad: long low yawning gibberish.
 for i in range(3): write(f"dad{i}.wav", babble(3 + i, 110, 0.24, 0.04, seed=40 + i))
 print("ok4")
+
+# Dog: two gruff barks.
+def bark():
+    src = tone(lambda t: 420 - 1100 * t, 0.13, "saw", 0.005, 0.05)
+    return mix(resonator(src, 700, 200), [x * 0.3 for x in lowpass(noise(0.13), lambda t: 1800)])
+write("bark.wav", bark() + [0.0] * 1800 + bark(), 0.7)
+# Stretcher siren: a polite two-note beep.
+write("siren.wav", tone(lambda t: 880, 0.18, "square", 0.01, 0.03) + tone(lambda t: 660, 0.18, "square", 0.01, 0.03) + tone(lambda t: 880, 0.18, "square", 0.01, 0.03), 0.35)
+# Drum roll.
+roll = []
+for k in range(14):
+    hit = lowpass(noise(0.045), lambda t: 900)
+    roll += [s * (0.35 + k / 20) * math.exp(-i / (RATE * 0.012)) for i, s in enumerate(hit)]
+write("drum.wav", roll + tone(lambda t: 90, 0.25, "sine", 0.005, 0.2), 0.7)
+# Cymbal crash: bright noise with a long tail.
+raw = noise(0.9)
+low = lowpass(raw, lambda t: 3500)
+write("cymbal.wav", [(r - l) * math.exp(-i / (RATE * 0.22)) for i, (r, l) in enumerate(zip(raw, low))], 0.8)
+# Snore: a rumble in, a whistle out.
+snore = [x * (0.5 + 0.5 * math.sin(2 * math.pi * 28 * i / RATE)) * env(i, int(0.6 * RATE), 0.15, 0.2) for i, x in enumerate(lowpass(noise(0.6), lambda t: 420))]
+write("snore.wav", snore + [0.0] * 3000 + tone(lambda t: 500 + 250 * t, 0.45, "sine", 0.1, 0.2), 0.5)

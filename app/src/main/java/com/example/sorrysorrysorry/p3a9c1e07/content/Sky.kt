@@ -1,5 +1,6 @@
 package com.example.sorrysorrysorry.p3a9c1e07.content
 
+import com.example.sorrysorrysorry.p3a9c1e07.game.Sky as Time
 import com.pico.spatial.core.ecs.Entity
 import com.pico.spatial.core.ecs.ModelComponent
 import com.pico.spatial.core.ecs.resource.MaterialCullingMode
@@ -29,6 +30,11 @@ private val SUNSET = listOf(
     Color4(1f, 0.6f, 0.4f, 1f), Color4(1f, 0.8f, 0.42f, 1f),
 )
 
+private val NIGHT = listOf(
+    Color4(0.05f, 0.07f, 0.2f, 1f), Color4(0.09f, 0.11f, 0.29f, 1f), Color4(0.15f, 0.16f, 0.38f, 1f),
+    Color4(0.24f, 0.22f, 0.46f, 1f), Color4(0.42f, 0.3f, 0.5f, 1f),
+)
+
 private fun inside(color: Color4): UnlitMaterial = uniqueMaterial(color).apply { setCullingMode(MaterialCullingMode.FRONT) }
 
 /**
@@ -38,6 +44,7 @@ private fun inside(color: Color4): UnlitMaterial = uniqueMaterial(color).apply {
 internal class Sky(parent: Entity) {
     private val root = Mover()
     private val clouds = Mover()
+    private val stars = Entity()
     private val sun = Mover()
     private val themed = ArrayList<UnlitMaterial>() // the dome, then the bands top to bottom
     private val sunPos = Vector3(11f * K, 17f * K, -22f * K)
@@ -97,6 +104,18 @@ internal class Sky(parent: Entity) {
         }
         e.addChild(clouds.entity)
 
+        // Stars, only out at night.
+        val star = sphere(0.22f)
+        val starMat = material(Color4(1f, 0.97f, 0.8f, 1f))
+        for (i in 0 until 90) {
+            val a = rnd.nextFloat() * 2f * PI.toFloat()
+            val up = 0.2f + rnd.nextFloat() * 1.1f
+            val dist = DOME - 6f
+            stars.addChild(solid(star, starMat, cos(a) * cos(up) * dist, sin(up) * dist, sin(a) * cos(up) * dist).entity)
+        }
+        stars.enabled = false
+        e.addChild(stars)
+
         // A big smiling sun. It always turns to look at you.
         val gold = Color4(1f, 0.86f, 0.25f, 1f)
         sun.entity.addChild(solid(sphere(2.4f), gold, 0f, 0f, 0f).entity)
@@ -114,14 +133,21 @@ internal class Sky(parent: Entity) {
         parent.addChild(e)
     }
 
-    private var sunset = false
+    private var shown = Time.DAY
 
-    /** Turns the whole sky to evening and back. */
-    fun setSunset(on: Boolean) {
-        if (on == sunset) return
-        sunset = on
-        val colours = if (on) SUNSET else DAY
+    /** Day, evening, or night with stars. */
+    fun setTime(time: Time) {
+        if (time == shown) return
+        shown = time
+        val colours = when (time) {
+            Time.DAY -> DAY
+            Time.SUNSET -> SUNSET
+            Time.NIGHT -> NIGHT
+        }
         themed.forEachIndexed { i, m -> m.setBaseColor(colours[i]) }
+        stars.enabled = time == Time.NIGHT
+        clouds.entity.enabled = time != Time.NIGHT
+        sun.entity.enabled = time != Time.NIGHT
     }
 
     fun setVisible(visible: Boolean) {

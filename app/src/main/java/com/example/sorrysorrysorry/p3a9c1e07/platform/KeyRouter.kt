@@ -51,6 +51,11 @@ object KeyRouter {
             KeyEvent.KEYCODE_R -> if (down) Menus.play()
             KeyEvent.KEYCODE_O -> if (down) Menus.settingsOpen = !Menus.settingsOpen
             KeyEvent.KEYCODE_ENTER -> if (down) Menus.confirm()
+            // 0 picks level 10.
+            KeyEvent.KEYCODE_0 -> {
+                if (Menus.screen != Screen.LEVELS) return false
+                if (down) Levels.byNumber(10)?.takeIf { Progress.unlocked(it.number) }?.let { Menus.startLevel(it) }
+            }
             in KeyEvent.KEYCODE_1..KeyEvent.KEYCODE_9 -> {
                 if (Menus.screen != Screen.LEVELS) return false
                 if (down) Levels.all[keyCode - KeyEvent.KEYCODE_1].takeIf { it.playable && Progress.unlocked(it.number) }?.let { Menus.startLevel(it) }

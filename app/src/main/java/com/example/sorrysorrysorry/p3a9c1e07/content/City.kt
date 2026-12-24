@@ -38,7 +38,7 @@ private val X_AXIS = Vector3(1f, 0f, 0f)
  */
 internal class City(private val street: Entity, private val overlay: Entity) {
     private val smoke = ArrayList<List<Mover>>()
-    private val carViews = ArrayList<Pair<Mover, UnlitMaterial>>()
+    private val carViews = ArrayList<Pair<Mover, Entity>>()
     private val carColours = IntArray(Traffic.MAX_CARS + 1) { -1 }
     private val brakeLights = ArrayList<Entity>()
     private val beacon = Mover()
@@ -467,36 +467,18 @@ internal class City(private val street: Entity, private val overlay: Entity) {
     // ---------- Cars ----------
 
     private fun buildCars() {
-        val wheel = cylinder(0.25f, 0.34f)
-        val tyre = material(Color4(0.1f, 0.1f, 0.12f, 1f))
         val brake = material(Color4(1f, 0.15f, 0.2f, 1f))
         repeat(Traffic.MAX_CARS + 1) { index ->
             val reckless = index == Traffic.MAX_CARS
-            val body = uniqueMaterial(if (reckless) Color4(0.13f, 0.11f, 0.16f, 1f) else PALETTE[0])
             val car = Mover()
             val e = car.entity
-            e.addChild(shaped(box(1.9f, 0.6f, 4.0f), body, Vector3(0f, 0.6f, 0f), null, null).entity)
-            e.addChild(shaped(box(1.6f, 0.55f, 2.1f), body, Vector3(0f, 1.15f, -0.2f), null, null).entity)
-            e.addChild(shaped(box(1.64f, 0.38f, 1.9f), material(WINDOW), Vector3(0f, 1.17f, -0.2f), null, null).entity)
-            for (sx in listOf(-0.95f, 0.95f)) for (sz in listOf(-1.3f, 1.3f)) {
-                e.addChild(shaped(wheel, tyre, Vector3(sx, 0.34f, sz), Quat(Z_AXIS, (PI / 2).toFloat()), null).entity)
-            }
-            for (sx in listOf(-0.6f, 0.6f)) {
-                e.addChild(solid(sphere(0.12f), Color4(1f, 0.95f, 0.6f, 1f), sx, 0.7f, 2.0f).entity) // headlights (front = +z)
-                val b = shaped(box(0.35f, 0.15f, 0.06f), brake, Vector3(sx, 0.72f, -2.02f), null, null).entity
+            val body = Entity()
+            body.wear(carModel(index % 4, if (reckless) Color4(0.15f, 0.13f, 0.19f, 1f) else PALETTE[0], reckless))
+            e.addChild(body)
+            for (sx in listOf(-0.64f, 0.64f)) {
+                val b = shaped(box(0.36f, 0.17f, 0.02f), brake, Vector3(sx, 0.72f, -2.055f), null, null).entity
                 e.addChild(b)
                 brakeLights.add(b)
-            }
-            if (reckless) {
-                // Flame stickers, a silly spoiler and a roof scoop: unmistakably trouble.
-                val flame = material(Color4(1f, 0.45f, 0.05f, 1f))
-                val hot = material(Color4(1f, 0.85f, 0.15f, 1f))
-                for (side in listOf(-0.96f, 0.96f)) for (k in 0 until 4) {
-                    e.addChild(shaped(box(0.02f, 0.32f - k * 0.06f, 0.42f), if (k % 2 == 0) flame else hot, Vector3(side, 0.62f, 1.6f - k * 0.5f), Quat(X_AXIS, -0.35f), null).entity)
-                }
-                e.addChild(shaped(box(2.1f, 0.1f, 0.45f), flame, Vector3(0f, 1.3f, -1.9f), null, null).entity)
-                for (sx in listOf(-0.7f, 0.7f)) e.addChild(shaped(box(0.1f, 0.4f, 0.1f), flame, Vector3(sx, 1.08f, -1.9f), null, null).entity)
-                e.addChild(shaped(box(0.6f, 0.22f, 0.7f), hot, Vector3(0f, 1.52f, -0.1f), null, null).entity)
             }
             val puffs = List(4) { k ->
                 shaped(sphere(0.28f), glass(Color4(0.35f, 0.35f, 0.4f, 1f), 0.6f), Vector3(0f, 1.6f, 1.2f), null, null).also {
@@ -563,7 +545,7 @@ internal class City(private val street: Entity, private val overlay: Entity) {
                 continue
             }
             if (!car.reckless && carColours[i] != car.colorIndex) {
-                body.setBaseColor(PALETTE[car.colorIndex])
+                body.wear(carModel(i % 4, if (i % 4 == 3) Color4(1f, 0.8f, 0.15f, 1f) else PALETTE[car.colorIndex], false))
                 carColours[i] = car.colorIndex
             }
             val bounce = if (!car.wrecked && car.speed > 0.5f) 0.015f * sin(car.s * 6f) else 0f

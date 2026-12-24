@@ -3,7 +3,6 @@ package com.example.sorrysorrysorry.p3a9c1e07.content
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
-import android.util.Log
 import com.pico.spatial.core.ecs.BoundingBox
 import com.pico.spatial.core.ecs.Entity
 import com.pico.spatial.core.ecs.ModelComponent
@@ -180,6 +179,76 @@ internal class Baker {
         }
     }
 
+    /**
+     * A side outline in (z, y), going round a convex shape, pushed out [width] wide along x: car
+     * bodies with sloping bonnets and windscreens.
+     */
+    fun extrude(outline: List<Pair<Float, Float>>, width: Float, color: Color4) {
+        val half = width / 2f
+        val cz = outline.map { it.first }.average().toFloat()
+        val cy = outline.map { it.second }.average().toFloat()
+        fun p(side: Float, i: Int) = Vector3(side * half, outline[i].second, outline[i].first)
+        for (i in 1 until outline.size - 1) for (side in listOf(-1f, 1f)) {
+            tri(p(side, 0), p(side, i), p(side, i + 1), color, side, 0f, 0f)
+        }
+        for (i in outline.indices) {
+            val j = (i + 1) % outline.size
+            var nz = outline[j].second - outline[i].second
+            var ny = -(outline[j].first - outline[i].first)
+            if (nz * ((outline[i].first + outline[j].first) / 2f - cz) + ny * ((outline[i].second + outline[j].second) / 2f - cy) < 0f) {
+                nz = -nz
+                ny = -ny
+            }
+            quad(p(-1f, i), p(1f, i), p(1f, j), p(-1f, j), color, 0f, ny, nz)
+        }
+    }
+
+    /** A disc-shaped thing lying on its side along x (wheels, hubcaps), centred on (cx, cy, cz). */
+    fun wheel(cx: Float, cy: Float, cz: Float, width: Float, r: Float, color: Color4, sides: Int = 14) {
+        val half = width / 2f
+        fun p(side: Float, a: Float) = Vector3(cx + side * half, cy + sin(a) * r, cz + cos(a) * r)
+        for (i in 0 until sides) {
+            val a0 = 2f * PI.toFloat() * i / sides
+            val a1 = 2f * PI.toFloat() * (i + 1) / sides
+            val m = (a0 + a1) / 2f
+            quad(p(-1f, a0), p(1f, a0), p(1f, a1), p(-1f, a1), color, 0f, sin(m), cos(m))
+            for (side in listOf(-1f, 1f)) tri(Vector3(cx + side * half, cy, cz), p(side, a0), p(side, a1), color, side, 0f, 0f)
+        }
+    }
+
+    /** Everything so far as one mesh, for things that move: share it between as many entities as you like. */
+    fun model(name: String): Pair<MeshResource, UnlitMaterial> {
+        val pos = ArrayList<Vector3>()
+        val idx = ArrayList<Int>()
+        val uv = ArrayList<Vector2>()
+        for (b in buckets.values) {
+            if (b.shadow) continue
+            val start = pos.size
+            pos.addAll(b.pos)
+            uv.addAll(b.uv)
+            for (i in b.idx) idx.add(i + start)
+        }
+        var minX = Float.MAX_VALUE
+        var minY = Float.MAX_VALUE
+        var minZ = Float.MAX_VALUE
+        var maxX = -Float.MAX_VALUE
+        var maxY = -Float.MAX_VALUE
+        var maxZ = -Float.MAX_VALUE
+        for (p in pos) {
+            minX = min(minX, p.x); maxX = max(maxX, p.x)
+            minY = min(minY, p.y); maxY = max(maxY, p.y)
+            minZ = min(minZ, p.z); maxZ = max(maxZ, p.z)
+        }
+        val bounds = BoundingBox(
+            center = Vector3((minX + maxX) / 2f, (minY + maxY) / 2f, (minZ + maxZ) / 2f),
+            halfExtent = Vector3((maxX - minX) / 2f, (maxY - minY) / 2f, (maxZ - minZ) / 2f),
+        )
+        val material = paletteMaterial()
+        val mesh = MeshResource.createWithMeshModel(MeshModel(positions = pos, triangleIndices = idx, uv0 = uv), bounds, name)
+        buckets.clear()
+        return mesh to material
+    }
+
     /** Turns every bucket into one mesh entity under [parent]. */
     suspend fun bake(parent: Entity) {
         var n = 0
@@ -219,7 +288,6 @@ internal class Baker {
             paint.color = android.graphics.Color.rgb((c.red * 255).toInt(), (c.green * 255).toInt(), (c.blue * 255).toInt())
             canvas.drawRect((i * SWATCH_PX).toFloat(), 0f, ((i + 1) * SWATCH_PX).toFloat(), SWATCH_PX.toFloat(), paint)
         }
-        Log.i("SorryTown", "palette ${swatches.size} colours, ${buckets.values.sumOf { it.pos.size }} vertices, ${buckets.size} meshes")
         return UnlitMaterial.create(BlendingMode.OPAQUE).apply {
             setBaseColor(Color4(1f, 1f, 1f, 1f))
             setBaseColorTexture(TextureResource.create(bmp, TextureCreateOption().apply { mipmapMode = TextureMipmapMode.NONE }))

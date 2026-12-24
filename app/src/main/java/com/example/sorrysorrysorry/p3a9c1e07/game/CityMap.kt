@@ -34,6 +34,10 @@ object CityMap {
     class Line(val x: Float, val z: Float, val dx: Float, val dz: Float, val length: Float)
 
     /** The market square: an open block you can walk into. */
+    /** Where a tired chaser (a Grandma, mostly) can't help sitting down: the park benches. */
+    val benches: List<Pair<Float, Float>>
+        get() = listOf(park.z0 + 3.5f, park.cz + 0.5f, park.z1 - 3.5f).map { park.cx + 1.9f to it }
+
     val market = Lot(-23.5f, -6.5f, -23.5f, -6.5f)
 
     /** The park: another open block, fenced, with a gate at each end. */
@@ -74,6 +78,7 @@ object CityMap {
      * Returns the corrected (x, z).
      */
     fun pushOut(x: Float, z: Float, radius: Float, props: Boolean = true): Pair<Float, Float> {
+        if (x > Venue.EDGE) return Venue.pushOut(x, z, radius, props)
         if (x > HouseMap.EDGE) return HouseMap.pushOut(x, z, radius)
         val (ox, oz) = if (props) Obstacles.pushOut(x, z, radius) else x to z
         var px = ox.coerceIn(MIN_X + radius, MAX_X - radius)

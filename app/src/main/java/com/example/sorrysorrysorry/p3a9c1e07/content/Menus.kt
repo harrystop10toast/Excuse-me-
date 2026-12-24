@@ -180,7 +180,7 @@ private fun modeName(): String = when (Settings.controlMode) {
 
 /** What your body (or keyboard) does, in the current mode. */
 fun controlsHint(): String = if (Settings.isPc) {
-    "PC controls: WASD walk · mouse look · B bow · Shift duck · Space jump · F stop · Esc pause"
+    "PC controls: WASD walk · mouse look · B ${if (Game.level.blame) "sorry" else "bow"} · Shift duck · Space jump · F stop · Esc pause"
 } else {
     "VR: bow to apologise · duck · raise your left hand to STOP · keep the cup steady · left stick teleports"
 }
@@ -233,7 +233,7 @@ private fun SafetyScreen() {
 @Composable
 private fun BriefingScreen() {
     val level = Menus.briefing ?: return
-    Text("Level ${level.number}", fontSize = 44.sp, color = SOFT)
+    Text(if (level.endless) "High score run" else "Level ${level.number}", fontSize = 44.sp, color = SOFT)
     Text(level.route, fontSize = 60.sp, color = GOLD, textAlign = TextAlign.Center)
     Spacer(Modifier.height(24.dp))
     Text("Carry: ${level.item.label.lowercase()}", fontSize = 40.sp, color = Color.White)
@@ -257,6 +257,12 @@ private fun LevelsScreen() {
             }
         }
     }
+    val endless = Levels.endless
+    val open = Progress.unlocked(endless.number)
+    MenuButton(
+        if (!open) "Endless (finish level 10)" else if (Progress.best > 0) "Endless  ·  best ${Progress.best}" else "Endless",
+        enabled = open,
+    ) { Menus.startLevel(endless) }
     MenuButton("Back") { Menus.levelsOpen = false }
 }
 
@@ -298,8 +304,8 @@ private fun ResultsScreen() {
     Text(Game.message, fontSize = 38.sp, color = Color.White, textAlign = TextAlign.Center)
     Spacer(Modifier.height(20.dp))
     val stars = if (won) Game.stars else 0
-    Text("★".repeat(stars) + "☆".repeat(3 - stars), fontSize = 110.sp, color = GOLD)
-    Text("Score ${Game.score}", fontSize = 56.sp, color = Color.White)
+    if (!Game.level.endless) Text("★".repeat(stars) + "☆".repeat(3 - stars), fontSize = 110.sp, color = GOLD)
+    Text("Score ${Game.score}" + if (Game.level.endless) "   ·   Best ${Progress.best}" else "", fontSize = 56.sp, color = Color.White)
     Text(
         (if (Game.carrying) "${Game.level.item.meter} left ${Game.boba.toInt()}%   ·   " else "") +
             "People bumped ${Game.bumps}   ·   Apologies ${Game.apologies}   ·   Still angry ${Game.grudges}",

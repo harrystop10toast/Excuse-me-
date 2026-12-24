@@ -36,6 +36,9 @@ import com.example.sorrysorrysorry.p3a9c1e07.game.Scene
 import com.example.sorrysorrysorry.p3a9c1e07.game.Settings
 import com.example.sorrysorrysorry.p3a9c1e07.game.Traffic
 import com.example.sorrysorrysorry.p3a9c1e07.platform.KeyRouter
+import com.example.sorrysorrysorry.p3a9c1e07.game.Attack
+import com.example.sorrysorrysorry.p3a9c1e07.game.Venue
+import kotlin.math.PI
 import com.pico.spatial.core.ecs.Entity
 import com.pico.spatial.core.math.Color4
 import com.pico.spatial.core.math.Quat
@@ -73,6 +76,9 @@ private class GameScene {
     val menu = Mover()
     private val views = ArrayList<NpcView>()
     private lateinit var bubble: RantBubble
+    private val venueRoots = ArrayList<Entity>()
+    private val ring = Mover()
+    private val arm = Mover()
     private lateinit var boba: BobaCup
     private lateinit var sky: Sky
     private lateinit var audio: Audio
@@ -114,6 +120,14 @@ private class GameScene {
         house.build()
         street.entity.addChild(indoors)
         houseRoot = indoors
+        for (venue in Venue.entries) {
+            val e = Entity()
+            VenueArt(venue).build(e)
+            e.enabled = false
+            street.entity.addChild(e)
+            venueRoots.add(e)
+            yield()
+        }
         audio = Audio(street.entity, root)
         Menus.click = { audio.playFlat("click", 0.5f) }
         yield()
@@ -124,6 +138,7 @@ private class GameScene {
         bubble = RantBubble(street.entity)
         boba = BobaCup(root, street.entity)
         buildPalm()
+        buildBlockers()
         comfort = Comfort(root, street.entity)
     }
 
@@ -170,15 +185,19 @@ private class GameScene {
 
         val eye = input.headHeight
         for ((i, npc) in Game.npcs.withIndex()) views[i].update(npc, time, i, Game.playerX, Game.playerZ, eye)
-        val inside = Game.level.scene == Scene.HOUSE
-        if (town.enabled == inside) town.enabled = !inside
-        houseRoot?.let { if (it.enabled != inside) it.enabled = inside }
+        val scene = Game.level.scene
+        val venue = Game.level.venue
+        val inside = scene == Scene.HOUSE || venue?.indoors == true
+        if (town.enabled != (scene == Scene.TOWN)) town.enabled = scene == Scene.TOWN
+        venueRoots.forEachIndexed { i, e -> if (e.enabled != (i == venue?.ordinal)) e.enabled = i == venue?.ordinal }
+        houseRoot?.let { if (it.enabled != (scene == Scene.HOUSE)) it.enabled = scene == Scene.HOUSE }
         city.update(time)
         house.chairs.update()
         sky.setVisible(!inside)
-        sky.setSunset(Game.level.sunset)
+        sky.setTime(Game.level.sky)
         sky.update(time, headOrDefault())
         updateBubble()
+        updateBlocker(time)
         updateCup(dt, time)
         updatePalmView()
         if (Traffic.maniac.alive) audio.moveEngine(Traffic.maniac.x, Traffic.maniac.z)
@@ -322,7 +341,7 @@ private class GameScene {
 
     /** The commuter's rant bubble pops up on his side, right in your face. */
     private fun updateBubble() {
-        val ranter = Game.npcs.firstOrNull { it.alive && it.kind == Kind.COMMUTER && it.role == Role.FOLLOWER && it.act == Act.ATTACK }
+        val ranter = Game.npcs.firstOrNull { it.alive && it.kind.attack == Attack.RANT && it.role == Role.FOLLOWER && it.act == Act.ATTACK }
         bubble.mover.entity.enabled = ranter != null
         if (ranter == null) return
         val fx = tracking.input.forwardX
@@ -331,6 +350,39 @@ private class GameScene {
         val pos = Vector3(Game.playerX - fz * side + fx * 0.85f, tracking.input.headHeight + 0.02f, Game.playerZ + fx * side + fz * 0.85f)
         val grow = (ranter.timer * 6f).coerceIn(0.01f, 1f)
         bubble.mover.pose(pos, Quat(Y_AXIS, atan2(-fx, -fz)), Vector3(grow, grow, grow))
+    }
+
+    /** A ring light or a sleeping arm, parked right in front of one eye for a few seconds. */
+    private fun updateBlocker(time: Float) {
+        val who = Game.npcs.firstOrNull { it.alive && it.role == Role.FOLLOWER && it.act == Act.ATTACK && (it.kind.attack == Attack.RING || it.kind.attack == Attack.ARM) }
+        val ringOn = who?.kind?.attack == Attack.RING
+        val armOn = who?.kind?.attack == Attack.ARM
+        if (ring.entity.enabled != ringOn) ring.entity.enabled = ringOn
+        if (arm.entity.enabled != armOn) arm.entity.enabled = armOn
+        if (who == null) return
+        val fx = tracking.input.forwardX
+        val fz = tracking.input.forwardZ
+        val side = who.side * 0.22f
+        val y = tracking.input.headHeight + 0.01f * sin(time * 3f)
+        val pos = Vector3(Game.playerX - fz * side + fx * 0.75f, y, Game.playerZ + fx * side + fz * 0.75f)
+        val facing = Quat(Y_AXIS, atan2(-fx, -fz))
+        val grow = (who.timer * 5f).coerceIn(0.01f, 1f)
+        (if (ringOn) ring else arm).pose(pos, facing, Vector3(grow, grow, grow))
+    }
+
+    private fun buildBlockers() {
+        val glow = material(Color4(1f, 0.97f, 0.88f, 1f))
+        for (i in 0 until 20) {
+            val a = i * 2f * PI.toFloat() / 20f
+            ring.entity.addChild(solid(sphere(0.035f), glow, 0.17f * cos(a), 0.17f * sin(a), 0f).entity)
+        }
+        ring.entity.addChild(shaped(sphere(0.15f), glass(Color4(1f, 0.98f, 0.9f, 1f), 0.55f), Vector3(0f, 0f, 0f), null, Vector3(1f, 1f, 0.05f)).entity)
+        arm.entity.addChild(shaped(capsule(0.7f, 0.07f), material(Color4(0.75f, 0.85f, 0.98f, 1f)), Vector3(0f, -0.03f, 0f), Quat(Z_AXIS, 1.35f), null).entity)
+        arm.entity.addChild(solid(sphere(0.1f), Color4(0.95f, 0.76f, 0.62f, 1f), -0.36f, 0.05f, 0f).entity)
+        for (m in listOf(ring, arm)) {
+            m.entity.enabled = false
+            street.entity.addChild(m.entity)
+        }
     }
 
     /**
@@ -496,7 +548,7 @@ private fun ControlsPanel() {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (Settings.isPc) {
-            Button(onClick = { KeyInput.dip(0.6f) }) { Text("Bow (B)", fontSize = 36.sp) }
+            Button(onClick = { KeyInput.dip(0.6f) }) { Text(if (Game.level.blame) "Sorry! (B)" else "Bow (B)", fontSize = 36.sp) }
             Button(onClick = { KeyInput.dip(1.4f) }) { Text("Duck (Shift)", fontSize = 36.sp) }
             Button(onClick = { KeyInput.palm(1.2f) }) { Text("Stop (F)", fontSize = 36.sp) }
         }
