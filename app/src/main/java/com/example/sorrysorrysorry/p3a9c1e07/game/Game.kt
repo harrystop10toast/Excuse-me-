@@ -75,6 +75,8 @@ class Npc(val kind: Kind) {
     var argue = 0f
     var argueYaw = 0f
     var clashCooldown = 0f
+    /** How long a stopped car has been in the way. */
+    var blocked = 0f
     /** Tourists: time to the next photo, and how long the current one lasts. */
     var photoIn = 0f
     var photo = 0f
@@ -116,6 +118,8 @@ class PlayerInput {
     var cupTiltDeg = 0f
     /** Smoothed cup speed, metres per second. */
     var cupSpeed = 0f
+    /** Your free hand held out in front of you (VR), or F (PC). */
+    var palmOut = false
     /** Feet off the ground: clears a shopping cart. */
     var airborne = false
 }
@@ -123,7 +127,7 @@ class PlayerInput {
 enum class Phase { TITLE, COUNTDOWN, PLAYING, WON, LOST }
 
 /** Things that just happened, for sound (and anything else that reacts). Drained by the renderer. */
-enum class Sound { BOING, SPLASH, WARN, WHOOSH, THWACK, DUCKED, RANT, FORGIVEN, FLIRT, NEAR_MISS, RETURN, WIN, LOSE, HONK, CAR_NUDGE, CHECKPOINT, CLATTER, SQUEAK, REV, LAUNCH, CRASH, SHUTTER }
+enum class Sound { BOING, SPLASH, WARN, WHOOSH, THWACK, DUCKED, RANT, FORGIVEN, FLIRT, NEAR_MISS, RETURN, WIN, LOSE, HONK, CAR_NUDGE, CHECKPOINT, CLATTER, SQUEAK, REV, LAUNCH, CRASH, SHUTTER, PALM, SKID }
 
 /** [x], [z] place a sound that doesn't come from a person. */
 class GameEvent(val sound: Sound, val npc: Npc?, val x: Float = 0f, val z: Float = 0f)
@@ -156,6 +160,8 @@ object Game {
     private const val SPILL_TILT_DEG = 35f
     private const val CART_REACH = 0.45f
     private const val GRAVITY = 9.8f
+    private const val PALM_SECONDS = 1.5f
+    private const val PALM_RECHARGE = 5f
     private const val LAUNCH_UP = 11.5f
     private const val CHAIR_REACH = 0.52f
     private const val JERK_SPEED = 1.8f
@@ -211,6 +217,13 @@ object Game {
 
     /** Paused by Esc or the Pause button. Nothing moves. */
     var paused by mutableStateOf(false)
+        private set
+
+    /** The STOP palm is out and working. */
+    var palmActive by mutableStateOf(false)
+        private set
+    /** How much STOP you have left, 0..1. */
+    var palmCharge = 1f
         private set
 
     /** Crouched low: you walk slower and the cup stays steadier. */
@@ -395,6 +408,9 @@ object Game {
         cartIntroduced = false
         maniacTimer = 14f
         wasOnRoad = false
+        palmActive = false
+        palmCharge = 1f
+        palmSpent = false
         kickX = 0f
         kickZ = 0f
         airY = 0f
@@ -442,6 +458,7 @@ object Game {
         updateChairs(dt)
         updateBow(input)
         sneaking = standingHeight - input.headHeight > SNEAK_DROP
+        updatePalm(dt, input)
         updateNpcs(dt, input)
         grudges = npcs.count { it.alive && it.holdsGrudge }
 
@@ -549,6 +566,12 @@ object Game {
             if (phase == Phase.PLAYING) quip(Lines.honk.random())
             return
         }
+        if (hit.event == CarEvent.SKID) {
+            score += 150
+            emit(Sound.SKID, x = car.x, z = car.z)
+            say("SCREEEECH! You stopped a maniac with one hand. +150")
+            return
+        }
         if (hit.event == CarEvent.CRASH) {
             emit(Sound.CRASH, x = car.x, z = car.z)
             if (phase == Phase.PLAYING && sq(car.x - playerX) + sq(car.z - playerZ) < 900f) say("CRUNCH! " + Lines.crash.random())
@@ -568,6 +591,38 @@ object Game {
         if (carrying) splash(CAR_NUDGE_COST.toFloat())
         say("BEEP! ${Lines.carNudge.random()}" + if (carrying) "  -$CAR_NUDGE_COST" else "")
         if (carrying && boba <= 0f) lose(emptied("All over the bonnet."))
+    }
+
+    // ---------- The STOP palm ----------
+
+    private var palmSpent = false
+    private var faceX = 0f
+    private var faceZ = -1f
+
+    /** Hold it out and whatever you face thinks twice. It tires quickly, so time it. */
+    private fun updatePalm(dt: Float, input: PlayerInput) {
+        faceX = input.forwardX
+        faceZ = input.forwardZ
+        val wanted = input.palmOut && phase == Phase.PLAYING
+        if (!input.palmOut) palmSpent = false
+        val on = wanted && !palmSpent && palmCharge > 0f && (palmActive || palmCharge > 0.25f)
+        if (on && !palmActive) emit(Sound.PALM)
+        palmActive = on
+        if (on) {
+            palmCharge = (palmCharge - dt / PALM_SECONDS).coerceAtLeast(0f)
+            if (palmCharge == 0f) palmSpent = true
+        } else {
+            palmCharge = (palmCharge + dt / PALM_RECHARGE).coerceAtMost(1f)
+        }
+    }
+
+    /** True if the palm is out and (x, z) is within [range] in front of you. */
+    fun palmFaces(x: Float, z: Float, range: Float): Boolean {
+        if (!palmActive) return false
+        val dx = x - playerX
+        val dz = z - playerZ
+        val d = sqrt(dx * dx + dz * dz)
+        return d < range && d > 0.05f && (dx * faceX + dz * faceZ) / d > 0.6f
     }
 
     // ---------- Chaos ----------
@@ -821,6 +876,7 @@ object Game {
         npc.dazed = 0f
         npc.argue = 0f
         npc.clashCooldown = 2f
+        npc.blocked = 0f
         npc.photo = 0f
         npc.photoIn = 2f + Random.nextFloat() * 4f
         npc.colorIndex = Random.nextInt(PALETTE_SIZE)
@@ -868,7 +924,17 @@ object Game {
             // Nobody walks through buildings or out of town.
             val (bx, bz) = CityMap.pushOut(npc.x, npc.z, 0.3f, props = npc.airY < 1f)
             val (px, pz) = if (npc.airborne) bx to bz else Traffic.pushOut(bx, bz, 0.3f)
-            if (npc.role == Role.PASSERBY) stepAround(npc, px - npc.x, pz - npc.z)
+            if (npc.role == Role.PASSERBY) {
+                stepAround(npc, px - npc.x, pz - npc.z)
+                // A parked bonnet is too long to step round: give up and go back the other way.
+                npc.blocked = if (px != bx || pz != bz) npc.blocked + dt else (npc.blocked - dt).coerceAtLeast(0f)
+                if (npc.blocked > 1f) {
+                    npc.blocked = 0f
+                    npc.dirX = -npc.dirX
+                    npc.dirZ = -npc.dirZ
+                    npc.latTarget = -npc.latTarget
+                }
+            }
             npc.x = px
             npc.z = pz
         }
@@ -933,6 +999,13 @@ object Game {
         if (!npc.turned && Random.nextFloat() < dt * 0.15f) npc.latTarget = (Random.nextFloat() * 2f - 1f) * 1.1f
 
         if (phase != Phase.PLAYING) return
+        // A raised palm holds people off: they stop short instead of walking into you.
+        if (palmFaces(npc.x, npc.z, 1.6f)) {
+            npc.vx = (npc.x - playerX) / d.coerceAtLeast(0.1f) * 2f
+            npc.vz = (npc.z - playerZ) / d.coerceAtLeast(0.1f) * 2f
+            npc.closest = 99f
+            return
+        }
         if (d < BODY_RADIUS || (npc.kind == Kind.CART && !input.airborne && cartDistance(npc) < CART_REACH)) {
             bump(npc)
             return
@@ -1013,7 +1086,12 @@ object Game {
                     say(if (npc.kind == Kind.GRANDMA) "WHOOSH!" else Lines.rant.random())
                 }
             }
-            Act.ATTACK -> if (npc.kind == Kind.CART) {
+            Act.ATTACK -> if (npc.kind == Kind.CART && !npc.rammed && palmFaces(npc.x, npc.z, 2.2f)) {
+                score += 50
+                emit(Sound.DUCKED, npc)
+                setAct(npc, Act.CALM)
+                say("The cart stops dead at your palm. Now look and BOW!")
+            } else if (npc.kind == Kind.CART) {
                 npc.x += npc.ramX * RAM_SPEED * dt
                 npc.z += npc.ramZ * RAM_SPEED * dt
                 if (!npc.rammed && !input.airborne && phase == Phase.PLAYING && cartDistance(npc) < CART_REACH) {
@@ -1252,6 +1330,12 @@ object Game {
 
     private fun handbagReachesHead(npc: Npc, input: PlayerInput) {
         if (phase != Phase.PLAYING) return
+        if (palmFaces(npc.x, npc.z, 3f)) {
+            score += 50
+            emit(Sound.DUCKED, npc)
+            say("Blocked! The handbag meets your palm. +50")
+            return
+        }
         val drop = standingHeight - input.headHeight
         if (drop >= DUCK_DROP) {
             score += 50

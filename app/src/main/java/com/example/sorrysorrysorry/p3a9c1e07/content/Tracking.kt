@@ -79,6 +79,10 @@ class Tracking(private val root: Entity) {
     var cupRelativeRotation: Quat = Quat()
         private set
 
+    /** Where your raised STOP hand is (VR), root space. */
+    var palmPosition: Vector3? = null
+        private set
+
     /** Which source holds the cup, for the HUD's status line. */
     var cupSource = "keys"
         private set
@@ -206,6 +210,8 @@ class Tracking(private val root: Entity) {
         input.headLocalX = if (h != null && hm != null) h.x - hm.x else 0f
         input.headLocalZ = if (h != null && hm != null) h.z - hm.z else 0f
 
+        input.palmOut = if (pc) KeyInput.palmWanted else readPalm(h)
+
         // Travel: WASD on PC; the left stick (with a dead zone) in VR.
         if (pc) {
             input.moveX = KeyInput.moveX
@@ -296,6 +302,22 @@ class Tracking(private val root: Entity) {
         // The first frames can report an all-zero pose before tracking settles.
         if (p.x == 0f && p.y == 0f && p.z == 0f) return null
         return root.convertPositionFrom(p, null)
+    }
+
+    /**
+     * VR STOP: your free (left) hand or controller raised to about shoulder height and pushed out
+     * the way you're looking. Sets [palmPosition] so a hand can be drawn there.
+     */
+    private fun readPalm(head: Vector3?): Boolean {
+        palmPosition = null
+        if (head == null) return false
+        val controller = if (controllers.supportState == DataProvider.SupportState.SUPPORTED) controllers.latestData?.left?.position else null
+        val hand = controller ?: if (hands.supportState == DataProvider.SupportState.SUPPORTED) hands.latestData?.left?.get(HandJoint.Index.PALM)?.position else null
+        val p = root.convertPositionFrom(hand ?: return false, null)
+        val ahead = (p.x - head.x) * headForward.x + (p.z - head.z) * headForward.z
+        if (ahead < 0.35f || head.y - p.y > 0.45f) return false
+        palmPosition = p
+        return true
     }
 
     /** Right controller first, then the right palm. Returns (position, rotation) in root space. */

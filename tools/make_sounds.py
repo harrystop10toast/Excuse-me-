@@ -161,6 +161,9 @@ for k, f in enumerate([2400, 3300, 2900, 4100]):
     crash = mix(crash, pad([s * 0.25 for s in tone(lambda t, f=f: f, 0.12, "sine", 0.002, 0.1)], 0.08 + k * 0.06))
 write("crash.wav", crash, 0.9)
 
+# Tyres screeching to a halt.
+write("skid.wav", tone(lambda t: 1250 - 380 * t + 40 * math.sin(t * 90), 0.9, "tri", 0.01, 0.35), 0.6)
+
 # Camera shutter: two quick clicks.
 click = [s * math.exp(-i / (RATE * 0.006)) for i, s in enumerate(noise(0.03))]
 write("shutter.wav", mix(click, pad(click, 0.09)), 0.6)

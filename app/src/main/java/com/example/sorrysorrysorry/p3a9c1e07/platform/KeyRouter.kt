@@ -13,7 +13,7 @@ import com.example.sorrysorrysorry.p3a9c1e07.game.Progress
  * One place for every keyboard binding, fed by both the activity and the panels (on PICO the
  * focused window is often a spatial panel, so keys may arrive there instead).
  *
- * WASD/arrows: walk. Shift (or K): duck, hold. Space: jump. B: bow. Esc/P: pause (or back out of a
+ * WASD/arrows: walk. Shift (or K): duck, hold. Space: jump. B: bow. F: hold out your STOP palm. Esc/P: pause (or back out of a
  * menu). R: restart. Enter: play from the title or results. Hold Z/C: tilt the cup (spill test).
  * Bow, duck and tilt are PC stand-ins; in VR mode the tracking code ignores them and reads your body.
  */
@@ -42,6 +42,7 @@ object KeyRouter {
             KeyEvent.KEYCODE_A, KeyEvent.KEYCODE_DPAD_LEFT -> KeyInput.moveX = if (down) -1f else 0f
             KeyEvent.KEYCODE_D, KeyEvent.KEYCODE_DPAD_RIGHT -> KeyInput.moveX = if (down) 1f else 0f
             KeyEvent.KEYCODE_SHIFT_LEFT, KeyEvent.KEYCODE_SHIFT_RIGHT, KeyEvent.KEYCODE_K -> KeyInput.duckHeld = down
+            KeyEvent.KEYCODE_F -> KeyInput.palmHeld = down
             KeyEvent.KEYCODE_Z -> KeyInput.tiltDeg = if (down) -50f else 0f
             KeyEvent.KEYCODE_C -> KeyInput.tiltDeg = if (down) 50f else 0f
             KeyEvent.KEYCODE_SPACE -> if (down) KeyInput.requestJump()

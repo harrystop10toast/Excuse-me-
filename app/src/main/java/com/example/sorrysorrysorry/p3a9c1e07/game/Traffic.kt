@@ -53,7 +53,7 @@ class Car {
  * Cars that brake and honk when you step in front of them (no injuries: at worst a bumper nudge
  * that spills your boba). They queue behind each other in a lane.
  */
-enum class CarEvent { HONK, NUDGE, LAUNCH, CRASH }
+enum class CarEvent { HONK, NUDGE, LAUNCH, CRASH, SKID }
 
 class CarHit(val event: CarEvent, val car: Car)
 
@@ -149,6 +149,13 @@ object Traffic {
                     car.honkCooldown = 0.55f
                     events.add(CarHit(CarEvent.HONK, car))
                 }
+                // A palm in time (not too late) and they stamp on the brakes and spin out short of you.
+                val away = hypot(playerX - car.x, playerZ - car.z)
+                if (active && ahead > 7.5f && away < 20f && Game.palmFaces(car.x, car.z, 20f)) {
+                    wreck(car, car.velX * 0.25f, car.velZ * 0.25f)
+                    events.add(CarHit(CarEvent.SKID, car))
+                    continue
+                }
                 // Back up to full throttle after a shunt.
                 car.speed = (car.speed + 6f * dt).coerceAtMost(MANIAC_SPEED)
                 car.s += car.speed * dt
@@ -170,6 +177,10 @@ object Traffic {
                     if (active) events.add(CarHit(CarEvent.HONK, car))
                 }
             }
+            if (Game.palmFaces(car.x, car.z, 9f)) {
+                target = 0f
+                car.braking = true
+            }
             // People in the road: stop for them.
             if (Game.npcs.any { it.alive && !it.airborne && inPath(car, it.x, it.z, 6f, WIDTH_HALF + 0.3f) }) {
                 target = 0f
@@ -190,7 +201,7 @@ object Traffic {
                 }
             }
             car.waited = if (car.speed < 0.3f) car.waited + dt else if (car.speed > 2f) 0f else car.waited
-            val rate = if (target < car.speed) 9f else 2.5f
+            val rate = if (target < car.speed) (if (Game.palmActive) 16f else 9f) else 2.5f
             car.speed += (target - car.speed).coerceIn(-rate * dt, rate * dt)
             car.s = (car.s + car.speed * dt) % l.length
             if (active && car.speed > 1f && car.hitCooldown <= 0f && abs(ahead) < LENGTH_HALF + 0.3f && side < WIDTH_HALF + 0.3f) {

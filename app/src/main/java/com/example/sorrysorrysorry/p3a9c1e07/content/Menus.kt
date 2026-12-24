@@ -43,6 +43,9 @@ object Menus {
     /** The safety notice is shown once each launch. */
     var safetySeen by mutableStateOf(false)
 
+    /** Playing levels 1 to 3 back to back. */
+    var story = false
+
     /** Set by the activity: closes the app. */
     var quit: () -> Unit = {}
 
@@ -84,6 +87,7 @@ object Menus {
     }
 
     fun toTitle() {
+        story = false
         briefing = null
         settingsOpen = false
         levelsOpen = false
@@ -157,10 +161,15 @@ private fun TitleScreen() {
     Text("You're late, carrying boba, and the whole street holds grudges.", fontSize = 36.sp, color = SOFT, textAlign = TextAlign.Center)
     Text(controlsHint(), fontSize = 24.sp, color = GOLD, textAlign = TextAlign.Center)
     Spacer(Modifier.height(12.dp))
-    MenuButton("Play") { Menus.levelsOpen = true }
-    MenuButton("Endless  (coming soon)", enabled = false) {}
+    MenuButton("Story run") {
+        Menus.story = true
+        Menus.startLevel(Levels.byNumber(1))
+    }
+    MenuButton("Choose a level") {
+        Menus.story = false
+        Menus.levelsOpen = true
+    }
     MenuButton("Settings") { Menus.settingsOpen = true }
-    MenuButton("Credits  (coming soon)", enabled = false) {}
     MenuButton("Quit") { Menus.quit() }
 }
 
@@ -171,9 +180,9 @@ private fun modeName(): String = when (Settings.controlMode) {
 
 /** What your body (or keyboard) does, in the current mode. */
 fun controlsHint(): String = if (Settings.isPc) {
-    "PC controls: WASD walk · mouse look · B bow · Shift duck · Space jump · Esc pause"
+    "PC controls: WASD walk · mouse look · B bow · Shift duck · Space jump · F stop · Esc pause"
 } else {
-    "VR: bow to apologise · crouch to duck · keep your hand steady · left stick teleports · right stick turns"
+    "VR: bow to apologise · duck · raise your left hand to STOP · keep the cup steady · left stick teleports"
 }
 
 @Composable

@@ -34,6 +34,7 @@ import com.example.sorrysorrysorry.p3a9c1e07.game.Phase
 import com.example.sorrysorrysorry.p3a9c1e07.game.Role
 import com.example.sorrysorrysorry.p3a9c1e07.game.Scene
 import com.example.sorrysorrysorry.p3a9c1e07.game.Settings
+import com.example.sorrysorrysorry.p3a9c1e07.game.Traffic
 import com.example.sorrysorrysorry.p3a9c1e07.platform.KeyRouter
 import com.pico.spatial.core.ecs.Entity
 import com.pico.spatial.core.math.Color4
@@ -55,6 +56,7 @@ import kotlinx.coroutines.yield
 
 private val CUP_FALLBACK = Vector3(0.2f, -0.3f, 0.5f) // right, up, ahead of the head when no hand holds it
 private val GROUND = Color4(0.74f, 0.73f, 0.78f, 1f)
+private const val STORY_PAUSE = 5f
 private const val WALK_SPEED = 1.5f // smooth walking, m/s
 private const val SNEAK_SPEED = 0.45f // fraction of walking speed while ducked
 private const val TELEPORT_DISTANCE = 2.5f
@@ -121,6 +123,7 @@ private class GameScene {
         }
         bubble = RantBubble(street.entity)
         boba = BobaCup(root, street.entity)
+        buildPalm()
         comfort = Comfort(root, street.entity)
     }
 
@@ -146,7 +149,7 @@ private class GameScene {
         val headLocal = Vector3(input.headLocalX, 0f, input.headLocalZ)
         val moving = travel(dt, headLocal)
         // Whatever threw you also carries you along the street.
-        val (kx, kz) = Game.motion(dt, Settings.isPc)
+        val (kx, kz) = Game.motion(if (Game.flying && Settings.isPc) dt * 0.45f else dt, Settings.isPc)
         if (kx != 0f || kz != 0f) {
             rig.move(Vector3(kx, 0f, kz))
             rig.keepInside(headLocal, props = !Game.flying)
@@ -159,7 +162,9 @@ private class GameScene {
         input.headLocalZ = onStreet.z
         input.forwardX = look.x
         input.forwardZ = look.z
-        Game.update(dt, input)
+        // Sent flying on PC? Savour it in slow motion. (Never in VR: comfort.)
+        val gameDt = if (Game.flying && Settings.isPc) dt * 0.45f else dt
+        Game.update(gameDt, input)
         if (Game.phase == Phase.COUNTDOWN && seenPhase != Phase.COUNTDOWN) boba.clear()
         seenPhase = Game.phase
 
@@ -175,6 +180,9 @@ private class GameScene {
         sky.update(time, headOrDefault())
         updateBubble()
         updateCup(dt, time)
+        updatePalmView()
+        if (Traffic.maniac.alive) audio.moveEngine(Traffic.maniac.x, Traffic.maniac.z)
+        updateStory(dt)
         updateSound(dt)
         comfort.update(dt, Settings.vignette && !Settings.isPc, moving, headOrDefault(), tracking.headRotation)
         updatePanels(dt)
@@ -238,6 +246,50 @@ private class GameScene {
         }
         rig.keepInside(headLocal)
         return moving && !pc
+    }
+
+    // ---------- STOP palm and story run ----------
+
+    private val palm = Mover()
+    private var storyWait = 0f
+
+    private fun buildPalm() {
+        val skin = Color4(0.98f, 0.8f, 0.66f, 1f)
+        val e = palm.entity
+        e.addChild(solid(box(0.09f, 0.1f, 0.025f), skin, 0f, 0f, 0f).entity)
+        for (i in 0 until 4) e.addChild(solid(box(0.019f, 0.08f, 0.022f), skin, -0.035f + i * 0.0235f, 0.092f, 0f).entity)
+        e.addChild(shaped(box(0.022f, 0.065f, 0.022f), material(skin), Vector3(0.062f, 0.012f, 0f), Quat(Z_AXIS, -0.8f), null).entity)
+        // A red octagon-ish badge in the middle, so nobody mistakes it for a wave.
+        val red = Color4(0.92f, 0.16f, 0.2f, 1f)
+        for (turn in listOf(0f, (Math.PI / 4).toFloat())) e.addChild(shaped(box(0.055f, 0.055f, 0.004f), material(red), Vector3(0f, 0f, 0.015f), Quat(Z_AXIS, turn), null).entity)
+        root.addChild(e)
+        e.enabled = false
+    }
+
+    private fun updatePalmView() {
+        val on = Game.palmActive
+        if (palm.entity.enabled != on) palm.entity.enabled = on
+        if (!on) return
+        val head = headOrDefault()
+        val f = tracking.headForward
+        // At your hand in VR; on PC, out in front and to the left of the view.
+        val at = tracking.palmPosition ?: Vector3(head.x + f.x * 0.62f + f.z * 0.2f, head.y - 0.14f, head.z + f.z * 0.62f - f.x * 0.2f)
+        palm.pose(at, Quat(Y_AXIS, atan2(-f.x, -f.z)), null)
+    }
+
+    /** Story run: finishing a level rolls straight into the next one. */
+    private fun updateStory(dt: Float) {
+        if (!Menus.story || Game.phase != Phase.WON) {
+            storyWait = 0f
+            return
+        }
+        val next = Menus.nextLevel
+        if (next == null) {
+            Menus.story = false
+            return
+        }
+        storyWait += dt
+        if (storyWait > STORY_PAUSE) Game.startLevel(next)
     }
 
     private fun headOrDefault(): Vector3 = tracking.head ?: Vector3(0f, STANDING_EYE, 0f)
@@ -446,6 +498,7 @@ private fun ControlsPanel() {
         if (Settings.isPc) {
             Button(onClick = { KeyInput.dip(0.6f) }) { Text("Bow (B)", fontSize = 36.sp) }
             Button(onClick = { KeyInput.dip(1.4f) }) { Text("Duck (Shift)", fontSize = 36.sp) }
+            Button(onClick = { KeyInput.palm(1.2f) }) { Text("Stop (F)", fontSize = 36.sp) }
         }
         Button(onClick = { Game.togglePause() }) { Text("Pause (Esc)", fontSize = 36.sp) }
         Button(onClick = { Menus.play() }) { Text("Restart (R)", fontSize = 36.sp) }

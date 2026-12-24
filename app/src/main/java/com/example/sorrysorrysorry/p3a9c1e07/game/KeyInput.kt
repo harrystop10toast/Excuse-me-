@@ -20,6 +20,17 @@ object KeyInput {
     @Volatile var moveX = 0f
     @Volatile var moveY = 0f
 
+    /** F held: the STOP palm. */
+    @Volatile var palmHeld = false
+    @Volatile private var palmUntil = 0L
+
+    /** The on-screen button: palm out for a moment. */
+    fun palm(seconds: Float) {
+        palmUntil = SystemClock.uptimeMillis() + (seconds * 1000).toLong()
+    }
+
+    val palmWanted: Boolean get() = palmHeld || SystemClock.uptimeMillis() < palmUntil
+
     @Volatile private var jumpRequested = false
     @Volatile private var dipUntil = 0L
 

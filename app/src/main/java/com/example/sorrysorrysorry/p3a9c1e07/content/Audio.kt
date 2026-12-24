@@ -35,6 +35,7 @@ internal class Audio(private val street: Entity, root: Entity) {
     private val speakers = ArrayList<Entity>()
     private var nextSpeaker = 0
     private val ui = Entity()
+    private val engine = Entity()
     private val musicLayers = ArrayList<AudioPlayerController>()
     private var mutterTimer = 3f
     private var musicStarted = false
@@ -50,8 +51,15 @@ internal class Audio(private val street: Entity, root: Entity) {
             street.addChild(e)
             speakers.add(e)
         }
+        engine.components.set(ObjectAudioComponent(volume = 1f, directivity = Directivity(0f, 0f), reverbVolume = 0.4f))
+        street.addChild(engine)
         ui.components.set(ChannelAudioComponent(1f))
         root.addChild(ui)
+    }
+
+    /** Rides on the reckless driver, so you hear which way they're coming from. */
+    fun moveEngine(x: Float, z: Float) {
+        engine.components.set(com.pico.spatial.core.ecs.TransformComponent().apply { position = Vector3(x, 0.8f, z) })
     }
 
     /** A voice that lives at a person's mouth. */
@@ -110,12 +118,14 @@ internal class Audio(private val street: Entity, root: Entity) {
                 Sound.CHECKPOINT -> playFlat("chime", 0.8f)
                 Sound.CLATTER -> play("clatter", at = playerAt)
                 Sound.SQUEAK -> play("squeak", voice, here)
-                Sound.REV -> play("vroom", at = playerAt)
+                Sound.REV -> play("vroom", engine)
                 Sound.LAUNCH -> {
                     play("thwack", at = playerAt)
                     playFlat("launch", 0.9f)
                 }
                 Sound.CRASH -> play("crash", at = Vector3(e.x, 1f, e.z))
+                Sound.PALM -> playFlat("swish", 0.7f)
+                Sound.SKID -> play("skid", at = Vector3(e.x, 0.5f, e.z))
                 Sound.SHUTTER -> play("shutter", voice, here)
                 Sound.WIN -> playFlat("win", 0.8f)
                 Sound.LOSE -> playFlat("lose", 0.8f)
@@ -180,7 +190,7 @@ internal class Audio(private val street: Entity, root: Entity) {
 
     private companion object {
         val NAMES = listOf(
-            "boing", "splash", "choir", "whoosh", "thwack", "warn", "swish", "giggle", "rant", "click", "win", "lose", "honk", "chime", "clatter", "squeak", "vroom", "launch", "crash", "shutter", "dad0", "dad1", "dad2",
+            "boing", "splash", "choir", "whoosh", "thwack", "warn", "swish", "giggle", "rant", "click", "win", "lose", "honk", "chime", "clatter", "squeak", "vroom", "launch", "crash", "shutter", "skid", "dad0", "dad1", "dad2",
             "grandma0", "grandma1", "grandma2", "commuter0", "commuter1", "commuter2",
             "music_base", "music_drums", "music_lead",
         )
