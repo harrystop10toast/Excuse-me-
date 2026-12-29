@@ -23,6 +23,7 @@ class LaunchActivity : SpatialLaunchActivity() {
 
     /** Headset off or app left: don't let the street carry on without you. */
     override fun onStop() {
+        KeyRouter.releaseAll()
         if (!Game.paused) Game.togglePause()
         super.onStop()
     }

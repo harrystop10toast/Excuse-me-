@@ -108,15 +108,19 @@ class Tracking(private val root: Entity) {
     @Volatile private var leftY = 0f
     @Volatile private var rightX = 0f
     private var aWasDown = false
+    private var bWasDown = false
     private var xWasDown = false
     private var triggerWasDown = false
 
-    // A = confirm (restart on the results screen), X = pause, trigger = jump, left stick = travel,
+    // A = confirm (restart on the results screen), B = dash, X = pause, trigger = jump, left stick = travel,
     // right stick = snap turn. Bowing and ducking are never buttons in VR: you do them.
     private val actionListener = ControllerTrackingProvider.ControllerActionListener { data ->
         val a = data.right?.aButtonPressed == true
         val x = data.left?.xButtonPressed == true
         val trigger = data.right?.triggerPressed == true || data.left?.triggerPressed == true
+        val b = data.right?.bButtonPressed == true
+        if (b && !bWasDown) KeyInput.requestDash()
+        bWasDown = b
         if (a && !aWasDown) confirmPressed = true
         if (x && !xWasDown) pausePressed = true
         if (trigger && !triggerWasDown) KeyInput.requestJump()

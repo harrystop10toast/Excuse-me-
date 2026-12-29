@@ -43,6 +43,7 @@ object Obstacles {
     private fun key(i: Int, j: Int) = (i.toLong() shl 32) or (j.toLong() and 0xffffffffL)
 
     fun circle(x: Float, z: Float, r: Float) {
+        if (Stores.at(x, z, 0.25f) != null) return // the scenery there makes way for a shop
         grid.getOrPut(key(Math.floorDiv(x.toInt(), CELL.toInt()), Math.floorDiv(z.toInt(), CELL.toInt()))) { ArrayList() }
             .add(Circle(x, z, r))
     }

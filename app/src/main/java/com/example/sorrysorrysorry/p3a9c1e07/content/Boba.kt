@@ -135,6 +135,34 @@ internal class BobaCup(rootSpace: Entity, private val street: Entity) {
     }
 
     /** Shows the cup, the grocery bag, or neither (levels where you carry nothing). */
+    /** Puts everything down out of sight; the next [setCarried] brings it back. */
+    fun hide() {
+        clear()
+        load?.entity?.enabled = false
+        load = null
+        item = Item.BOBA
+        cup.entity.enabled = false
+        bag.entity.enabled = false
+    }
+
+    private val shown = ArrayList<Entity>()
+    private var visible = true
+
+    /** Tucks your own cup out of sight while you're watching yourself from behind. */
+    fun setVisible(show: Boolean) {
+        if (show == visible) return
+        visible = show
+        if (show) {
+            shown.forEach { it.enabled = true }
+            shown.clear()
+        } else {
+            for (e in listOfNotNull(cup.entity, bag.entity, load?.entity)) if (e.enabled) {
+                e.enabled = false
+                shown.add(e)
+            }
+        }
+    }
+
     fun setCarried(item: Item) {
         if (item != this.item) {
             load?.entity?.enabled = false
@@ -144,6 +172,7 @@ internal class BobaCup(rootSpace: Entity, private val street: Entity) {
             this.item = item
         }
         grocery = item == Item.GROCERY
+        if (!visible) return
         val showCup = item == Item.BOBA
         if (cup.entity.enabled != showCup) cup.entity.enabled = showCup
         if (bag.entity.enabled != grocery) bag.entity.enabled = grocery

@@ -78,12 +78,16 @@ object CityMap {
      * Returns the corrected (x, z).
      */
     fun pushOut(x: Float, z: Float, radius: Float, props: Boolean = true): Pair<Float, Float> {
-        if (x > Venue.EDGE) return Venue.pushOut(x, z, radius, props)
+        if (x > Venue.EDGE) {
+            val (vx, vz) = Venue.pushOut(x, z, radius, props)
+            return Stores.pushOut(vx, vz, radius)
+        }
         if (x > HouseMap.EDGE) return HouseMap.pushOut(x, z, radius)
         val (ox, oz) = if (props) Obstacles.pushOut(x, z, radius) else x to z
         var px = ox.coerceIn(MIN_X + radius, MAX_X - radius)
         var pz = oz.coerceIn(MIN_Z + radius, MAX_Z - radius)
-        for (lot in lots) {
+        // A shop's doorway and inside are cut out of its building.
+        if (!Stores.open(px, pz)) for (lot in lots) {
             val x0 = lot.x0 - radius
             val x1 = lot.x1 + radius
             val z0 = lot.z0 - radius
@@ -101,7 +105,7 @@ object CityMap {
                 else -> pz = z1
             }
         }
-        return px to pz
+        return Stores.pushOut(px, pz, radius)
     }
 
     /** True if (x, z) is on asphalt (where cars drive). */

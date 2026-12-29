@@ -3,6 +3,7 @@ package com.example.sorrysorrysorry.p3a9c1e07.content
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
+import com.example.sorrysorrysorry.p3a9c1e07.game.Stores
 import com.pico.spatial.core.ecs.BoundingBox
 import com.pico.spatial.core.ecs.Entity
 import com.pico.spatial.core.ecs.ModelComponent
@@ -36,6 +37,8 @@ private const val SWATCH_PX = 4
  * is faked here: each face gets a shade of its colour from the direction it faces.
  */
 internal class Baker {
+    var clearShops = false
+
     private class Bucket(val shadow: Boolean) {
         val pos = ArrayList<Vector3>()
         val idx = ArrayList<Int>()
@@ -76,6 +79,8 @@ internal class Baker {
 
     /** A triangle whose front faces away from ([ox], [oy], [oz]) direction given by the normal hint. */
     fun tri(a: Vector3, b: Vector3, c: Vector3, color: Color4, hx: Float, hy: Float, hz: Float) {
+        // Scenery standing where a shop goes is left out (the flat ground stays).
+        if (clearShops && maxOf(a.y, b.y, c.y) > 0.05f && listOf(a, b, c).all { Stores.at(it.x, it.z, 0.25f) != null }) return
         val ux = b.x - a.x
         val uy = b.y - a.y
         val uz = b.z - a.z

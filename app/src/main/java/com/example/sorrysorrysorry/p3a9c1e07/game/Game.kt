@@ -93,10 +93,18 @@ class Npc(val kind: Kind) {
     var grumpy = false
     var chain = 1
     var wasChasing = false
+    /** How long they'd been chasing when they stopped to do their signature move. */
+    var chased = 0f
+    /** Builds up from a standstill, so people don't jump to full speed. */
+    var ease = 1f
     /** Steps out of your way, or (the opposite) wanders right into your line. */
     var polite = false
     var careless = false
     val airborne get() = airY > 0f || airSpeed > 0f
+    /** In your hand, or flying because you (or someone you threw) sent them. */
+    var held = false
+    var thrown = false
+    var bounced = false
     // Grandma passer-by: slow, a suspicious pause, then a sudden turn into your path.
     var turned = false
     var pause = 0f
@@ -163,6 +171,14 @@ class GameEvent(val sound: Sound, val npc: Npc?, val x: Float = 0f, val z: Float
 object Game {
     const val COUNTDOWN_SECONDS = 3f
     private const val CHAIR_COST = 5
+    private const val GRAB_RANGE = 7f
+    private const val HOLD_HEIGHT = 0.7f
+    private const val THROW_MIN = 2.5f // m/s; anything slower is setting someone down
+    private const val THROW_MAX = 11f
+    private const val THROW_REST = 2f
+    private const val AIM_CONE = 0.71f // cos 45 degrees
+    private const val AIM_RANGE = 9f
+    private const val THROW_SPILL = 4f
     private const val SWAT_COST = 5
     private const val RAM_SPEED = 4.5f
     private const val RAM_SECONDS = 1.2f
@@ -203,6 +219,8 @@ object Game {
     private const val SORRY_DROP = 0.08f // a quick nod is enough
     private const val CHASE_SPEED = 1.15f // you walk at 1.5
     private const val CHASE_GIVE_UP = 30f
+    private const val MOVE_RANGE = 1.8f
+    private const val MOVE_COOLDOWN = 4f
     private const val BRAWL_SECONDS = 4f
     private const val MAX_CHAIN = 6
     private const val FACING_DEG = 35f
@@ -264,6 +282,17 @@ object Game {
 
     /** Crouched low: you walk slower and the cup stays steadier. */
     var sneaking by mutableStateOf(false)
+        private set
+    /** In the middle of your dash (set by whatever moves you). */
+    var dashing = false
+
+    /** Shop goodies already picked up this run (indexes into [Stores.pickups]). */
+    val taken = HashSet<Int>()
+    /** Seconds of quick shoes left. */
+    var sneakers = 0f
+        private set
+    /** Bubble wrap: the next bump costs nothing. */
+    var wrapped by mutableStateOf(false)
         private set
 
     var apologies = 0
@@ -419,8 +448,13 @@ object Game {
 
     private fun reset() {
         paused = false
-        npcs.forEach { it.alive = false }
+        npcs.forEach { it.alive = false; it.held = false; it.thrown = false }
+        held = null
+        throwWait = 0f
         boba = 100f
+        taken.clear()
+        sneakers = 0f
+        wrapped = false
         score = 0
         bumps = 0
         grudges = 0
@@ -487,6 +521,7 @@ object Game {
         headingX /= hl
         headingZ /= hl
 
+        throwWait = (throwWait - dt).coerceAtLeast(0f)
         updateChairs(dt)
         updateSorry(input)
         updateBow(input)
@@ -564,7 +599,48 @@ object Game {
         }
         updateSpawns(dt)
         updateScheduler(dt)
+        updatePickups(dt)
         updateManiac(dt)
+    }
+
+    /** Walk up to something and it's yours. */
+    private fun updatePickups(dt: Float) {
+        sneakers = (sneakers - dt).coerceAtLeast(0f)
+        for ((i, p) in Stores.pickups.withIndex()) {
+            if (i in taken || sq(playerX - p.x) + sq(playerZ - p.z) > 0.9f * 0.9f) continue
+            // No use topping up what's already full.
+            if (p.treat == Treat.REFILL && (!carrying || boba >= 100f)) {
+                if (carrying) quip("Top-up bar: come back when you've spilled some.")
+                continue
+            }
+            taken.add(i)
+            score += 50
+            emit(Sound.CHECKPOINT)
+            when (p.treat) {
+                Treat.REFILL -> {
+                    boba = (boba + 35f).coerceAtMost(100f)
+                    say("Topped up! ${level.item.meter} +35%")
+                }
+                Treat.SNEAKERS -> {
+                    sneakers = 15f
+                    say("QUICK KICKS! You're fast for 15 seconds.")
+                }
+                Treat.WRAP -> {
+                    wrapped = true
+                    say("BUBBLE WRAP! Your next bump is free.")
+                }
+                Treat.SWEETS -> {
+                    var soothed = 0
+                    for (n in npcs) if (n.alive && (n.role == Role.OFFENDED || n.role == Role.CHASING || n.role == Role.FOLLOWER || n.role == Role.TIRED || n.role == Role.STORMING_OFF)) {
+                        n.role = Role.LEAVING
+                        n.grumpy = false
+                        n.timer = 0f
+                        soothed++
+                    }
+                    say(if (soothed > 0) "SWEETS ALL ROUND! $soothed forgave you." else "A bag of sorry sweets. Nobody to give them to!")
+                }
+            }
+        }
     }
 
     /** Now and then, and often just as you step into the road, someone drives like a lunatic. */
@@ -686,6 +762,160 @@ object Game {
         }
     }
 
+    // ---------- Grab and throw ----------
+
+    /** The person in your hand, if any. */
+    var held: Npc? = null
+        private set
+    private var throwWait = 0f
+    private var grabX = 0f
+    private var grabZ = 0f
+
+    /** Picks [npc] up. False if that isn't possible right now. */
+    fun grab(npc: Npc): Boolean {
+        if (phase != Phase.PLAYING || paused || held != null || !npc.alive || npc.airborne) return false
+        if (distToPlayer(npc) > GRAB_RANGE) {
+            say("Too far away to grab. Get closer!")
+            return false
+        }
+        if (npc.kind == Kind.MASCOT || npc.kind == Kind.DAD) {
+            quip(if (npc.kind == Kind.DAD) "You are not throwing your own dad." else "The Mascot is far too big to lift.")
+            return false
+        }
+        if (throwWait > 0f) {
+            quip("Your throwing arm needs a second.")
+            return false
+        }
+        held = npc
+        npc.held = true
+        grabX = npc.x
+        grabZ = npc.z
+        npc.role = Role.OFFENDED
+        npc.timer = 0f
+        npc.slot = -1
+        npc.vx = 0f
+        npc.vz = 0f
+        npc.argue = 0f
+        npc.dazed = 0f
+        npc.airY = HOLD_HEIGHT
+        npc.boing = 1f
+        emit(Sound.RETURN, npc)
+        say("\"PUT ME DOWN!\" Flick to throw them at someone.")
+        return true
+    }
+
+    fun carry(x: Float, z: Float, height: Float = HOLD_HEIGHT) {
+        val npc = held ?: return
+        npc.x = x
+        npc.z = z
+        npc.airY = height
+        npc.yaw = atan2(playerX - x, playerZ - z)
+    }
+
+    /** Lobs whoever you hold at a spot (or the person standing by it). Returns where they're headed. */
+    fun throwTo(x: Float, z: Float): Pair<Float, Float> {
+        val npc = held ?: return x to z
+        held = null
+        npc.held = false
+        throwWait = THROW_REST
+        val near = npcs.filter { it !== npc && it.alive && !it.airborne && it.kind != Kind.DAD && sq(it.x - x) + sq(it.z - z) < 1.7f * 1.7f }
+            .minByOrNull { sq(it.x - x) + sq(it.z - z) }
+        val tx = near?.x ?: x
+        val tz = near?.z ?: z
+        val d = sqrt(sq(tx - npc.x) + sq(tz - npc.z))
+        // Time in the air grows with distance; gravity decides the rest of the arc.
+        val t = (0.4f + d * 0.055f).coerceAtMost(1.1f)
+        npc.vx = (tx - npc.x) / t
+        npc.vz = (tz - npc.z) / t
+        npc.airSpeed = (0.5f * GRAVITY * t * t - npc.airY) / t
+        npc.boing = 1f
+        npc.thrown = true
+        npc.bounced = false
+        npc.chain = 1
+        emit(Sound.WHOOSH, npc)
+        say("YEET!")
+        return tx to tz
+    }
+
+    /** Lets go, moving at ([vx], [vz]) metres a second. Too slow to be a throw just sets them down. */
+    fun release(vx: Float, vz: Float) {
+        val npc = held ?: return
+        held = null
+        npc.held = false
+        throwWait = THROW_REST
+        val speed = sqrt(vx * vx + vz * vz)
+        if (speed < THROW_MIN) {
+            npc.airY = 0f
+            say("Set down. They're waiting for that SORRY!")
+            return
+        }
+        val k = speed.coerceAtMost(THROW_MAX) / speed
+        npc.vx = vx * k
+        npc.vz = vz * k
+        aim(npc)
+        npc.airSpeed = 3.5f
+        npc.boing = 1f
+        npc.thrown = true
+        npc.chain = 1
+        emit(Sound.WHOOSH, npc)
+        say("YEET!")
+        // A big swing with a full cup in the other hand.
+        if (carrying && speed > 9f) {
+            splash(THROW_SPILL)
+            if (boba <= 0f) lose(emptied("Threw it all away."))
+        }
+    }
+
+    /** A throw that's roughly at somebody goes right at them: aiming with a mouse is fiddly. */
+    private fun aim(npc: Npc) {
+        val speed = sqrt(npc.vx * npc.vx + npc.vz * npc.vz)
+        var best: Npc? = null
+        var bestCos = AIM_CONE
+        for (other in npcs) {
+            if (other === npc || !other.alive || other.airborne || other.kind == Kind.DAD) continue
+            // Judged from where you picked them up: that is where the swing was lined up from.
+            val dx = other.x - grabX
+            val dz = other.z - grabZ
+            val d = sqrt(dx * dx + dz * dz)
+            if (d < 0.5f || d > AIM_RANGE) continue
+            val cos = (dx * npc.vx + dz * npc.vz) / (d * speed)
+            if (cos > bestCos) {
+                best = other
+                bestCos = cos
+            }
+        }
+        val target = best ?: return
+        val dx = target.x - npc.x
+        val dz = target.z - npc.z
+        // Fast enough to get there while still in the air.
+        npc.vx = dx / 0.6f
+        npc.vz = dz / 0.6f
+    }
+
+    /** A flying person knocks over whoever they meet, and the two take it up with each other. */
+    private fun updateThrown(npc: Npc) {
+        if (!npc.airborne) {
+            npc.thrown = false
+            return
+        }
+        if (npc.chain >= MAX_CHAIN || npc.airY > 1.4f) return // still over people's heads
+        val other = npcs.firstOrNull {
+            it !== npc && it.alive && !it.held && !it.thrown && !it.airborne && it.dazed <= 0f && it.kind != Kind.DAD &&
+                sq(it.x - npc.x) + sq(it.z - npc.z) < 1f
+        } ?: return
+        val link = npc.chain + 1
+        fling(other, npc.vx * 0.7f, npc.vz * 0.7f, 3f)
+        other.thrown = true
+        brawl(npc, other, link)
+        brawl(other, npc, link)
+        npc.chain = link
+        npc.vx *= 0.5f
+        npc.vz *= 0.5f
+        score += 50 * link
+        emit(Sound.THWACK, other)
+        say(if (link == 2) "STRIKE! They're blaming each other. +100" else "$link IN ONE THROW! +${50 * link}")
+    }
+
     private fun fling(npc: Npc, vx: Float, vz: Float, up: Float) {
         npc.vx = vx
         npc.vz = vz
@@ -744,6 +974,15 @@ object Game {
         if (npc.airborne) {
             npc.airSpeed -= GRAVITY * dt
             npc.airY += npc.airSpeed * dt
+            if (npc.airY <= 0f && npc.thrown && !npc.bounced && npc.airSpeed < -4f) {
+                // Thrown hard, they bounce once before they stay down.
+                npc.bounced = true
+                npc.airY = 0.01f
+                npc.airSpeed *= -0.3f
+                npc.boing = 1f
+                emit(Sound.THWACK, npc)
+                return true
+            }
             if (npc.airY <= 0f) {
                 npc.airY = 0f
                 npc.airSpeed = 0f
@@ -890,6 +1129,7 @@ object Game {
         npc.photoIn = 2f + Random.nextFloat() * 4f
         npc.habit = 1f + Random.nextFloat() * 2f
         npc.place = 0
+        npc.ease = 1f
         npc.timer = 0f
         npc.grumpy = false
         npc.chain = 1
@@ -937,6 +1177,7 @@ object Game {
         val x = line.x + line.dx * t
         val z = line.z + line.dz * t
         if (sq(x - playerX) + sq(z - playerZ) < 9f) return null // never pop up right next to you
+        if (Stores.at(x, z, 0.8f) != null) return null
         ready(npc)
         npc.baseX = line.x
         npc.baseZ = line.z
@@ -974,8 +1215,9 @@ object Game {
 
     private fun updateNpcs(dt: Float, input: PlayerInput) {
         for (npc in npcs) {
-            if (!npc.alive) continue
+            if (!npc.alive || npc.held) continue
             npc.clashCooldown -= dt
+            if (npc.thrown) updateThrown(npc)
             // Knockback from a shove slides them, whatever they were doing.
             npc.x += npc.vx * dt
             npc.z += npc.vz * dt
@@ -1011,12 +1253,34 @@ object Game {
                 }
             }
             // Nobody walks through buildings or out of town.
-            val (bx, bz) = CityMap.pushOut(npc.x, npc.z, 0.3f, props = npc.airY < 1f)
-            val (px, pz) = if (npc.airborne) bx to bz else Traffic.pushOut(bx, bz, 0.3f)
+            val width = (npc.kind.radius * 0.7f).coerceIn(0.3f, 0.7f)
+            var (bx, bz) = CityMap.pushOut(npc.x, npc.z, width, props = npc.airY < 1f)
+            if (!npc.airborne) {
+                for (c in Obstacles.chairs) {
+                    val d = sqrt(sq(bx - c.x) + sq(bz - c.z))
+                    val min = width + 0.25f
+                    if (d >= min || d < 1e-3f) continue
+                    bx = c.x + (bx - c.x) / d * min
+                    bz = c.z + (bz - c.z) / d * min
+                }
+                // Carts and stretchers stick out in front: keep that end out of things too.
+                if (npc.kind == Kind.CART || npc.kind == Kind.STRETCHER) {
+                    val fx = kotlin.math.sin(npc.yaw) * 0.9f
+                    val fz = kotlin.math.cos(npc.yaw) * 0.9f
+                    val (nx, nz) = CityMap.pushOut(bx + fx, bz + fz, 0.35f)
+                    bx += nx - (bx + fx)
+                    bz += nz - (bz + fz)
+                }
+            }
+            var (px, pz) = if (npc.airborne) bx to bz else Traffic.pushOut(bx, bz, width)
+            val (sx, sz) = Stores.keepOut(px, pz, width)
+            val atShop = sx != px || sz != pz
+            px = sx
+            pz = sz
             if (npc.role == Role.PASSERBY) {
                 stepAround(npc, px - npc.x, pz - npc.z)
                 // A parked bonnet is too long to step round: give up and go back the other way.
-                npc.blocked = if (px != bx || pz != bz) npc.blocked + dt else (npc.blocked - dt).coerceAtLeast(0f)
+                npc.blocked = if (px != bx || pz != bz || atShop) npc.blocked + dt else (npc.blocked - dt).coerceAtLeast(0f)
                 if (npc.blocked > 1f) {
                     npc.blocked = 0f
                     npc.dirX = -npc.dirX
@@ -1052,6 +1316,7 @@ object Game {
         if (npc.style == Style.TOURIST) {
             if (npc.photo > 0f) {
                 npc.photo -= dt
+                npc.ease = 0f
                 // Framing the shot: they step backwards without looking.
                 if (npc.photo < 0.8f) {
                     npc.x -= npc.dirX * 0.9f * dt
@@ -1072,6 +1337,7 @@ object Game {
             // The tell: she stops and looks around... then darts into your path.
             npc.pause += dt
             npc.yaw = baseYaw(npc) + 0.6f * kotlin.math.sin(npc.pause * 14f)
+            npc.ease = 0.3f
             if (npc.pause < 0.7f) return
             npc.turned = true
             npc.latTarget = playerLat
@@ -1085,6 +1351,10 @@ object Game {
         }
         // The careless ones drift into your line as they get near, then commit: step aside late.
         if (npc.careless && playerAhead > 2.5f && playerAhead < 7f && abs(playerLat - lat) < 3f) npc.latTarget = playerLat
+        // People looking where they're going steer round things before they reach them.
+        if (!npc.careless && !npc.onPhone && !npc.turned && npc.kind != Kind.BAND) lookAhead(npc, lat)
+        npc.ease = (npc.ease + dt * 1.5f).coerceAtMost(1f)
+        speed *= npc.ease
         // Drift toward their sideways target (Grandma's is wherever you were standing).
         val dl = npc.latTarget - lat
         val rate = if (npc.turned) 2.4f else if (npc.careless) 0.5f + 0.7f * level.toughness else if (close && npc.polite) 1.2f else 0.4f
@@ -1095,6 +1365,15 @@ object Game {
         if (!npc.turned && npc.kind != Kind.BAND && Random.nextFloat() < dt * 0.15f) npc.latTarget = (Random.nextFloat() * 2f - 1f) * 1.1f
 
         if (phase != Phase.PLAYING) return
+        // Mid-dash you barge through: they spin out of the way. A mascot is too big to shift.
+        if (dashing && d < reach(npc) + 0.2f && npc.kind != Kind.DAD && npc.kind != Kind.MASCOT) {
+            val away = d.coerceAtLeast(0.1f)
+            fling(npc, (npc.x - playerX) / away * 4f, (npc.z - playerZ) / away * 4f, 3f)
+            score += 20
+            emit(Sound.BOING, npc)
+            quip("WHOOSH! Coming through!")
+            return
+        }
         // A raised palm holds people off: they stop short instead of walking into you.
         if (palmFaces(npc.x, npc.z, 1.6f)) {
             npc.vx = (npc.x - playerX) / d.coerceAtLeast(0.1f) * 2f
@@ -1115,6 +1394,28 @@ object Game {
             score += 50
             emit(Sound.NEAR_MISS, npc)
             say("${Lines.nearMiss.random()}  +50")
+        }
+    }
+
+    private fun lookAhead(npc: Npc, lat: Float) {
+        val sideX = -npc.dirZ
+        val sideZ = npc.dirX
+        val ax = npc.x + npc.dirX * 1.1f
+        val az = npc.z + npc.dirZ * 1.1f
+        val (ox, oz) = Obstacles.pushOut(ax, az, 0.35f)
+        val pushed = (ox - ax) * sideX + (oz - az) * sideZ
+        if (sq(ox - ax) + sq(oz - az) > 1e-4f) {
+            npc.latTarget = (lat + (if (pushed >= 0f) 0.9f else -0.9f)).coerceIn(-1.1f, 1.1f)
+            return
+        }
+        for (other in npcs) {
+            if (other === npc || !other.alive || other.airborne) continue
+            val ahead = (other.x - npc.x) * npc.dirX + (other.z - npc.z) * npc.dirZ
+            val off = (other.x - npc.x) * sideX + (other.z - npc.z) * sideZ
+            if (ahead < 0.2f || ahead > 1.6f || abs(off) > 0.7f) continue
+            // Dead ahead: both keep to their own right.
+            npc.latTarget = (lat + if (off > 0.15f) -0.8f else 0.8f).coerceIn(-1.1f, 1.1f)
+            return
         }
     }
 
@@ -1254,8 +1555,7 @@ object Game {
                 say("WHOOSH!")
             }
             Attack.MUM -> {
-                setAct(npc, Act.CALM)
-                calmLine(npc)
+                over(npc)
                 val mum = npcs.first { it.kind == Kind.MUM }
                 if (!mum.alive) {
                     ready(mum)
@@ -1377,6 +1677,14 @@ object Game {
             npc.timer = 0f
             return
         }
+        if (level.blame) {
+            // Move done: the chase is back on.
+            npc.role = Role.CHASING
+            npc.timer = npc.chased
+            npc.photo = MOVE_COOLDOWN
+            npc.swing = 0f
+            return
+        }
         setAct(npc, Act.CALM)
         calmLine(npc)
     }
@@ -1391,7 +1699,7 @@ object Game {
         score += 50
         emit(Sound.DUCKED, npc)
         over(npc)
-        say("$line Now look and BOW!")
+        say(if (level.blame) line else "$line Now look and BOW!")
     }
 
     private fun hit(npc: Npc, cost: Int, line: String) {
@@ -1417,7 +1725,7 @@ object Game {
         wasDipping = dipping
         if (!dipping && bowStart < 0f) sorryDip = false
         if (!started || phase != Phase.PLAYING) return
-        val waiting = npcs.filter { it.alive && it.role == Role.OFFENDED }
+        val waiting = npcs.filter { it.alive && !it.held && !it.thrown && it.role == Role.OFFENDED }
         if (waiting.isEmpty()) return
         sorryDip = true
         for (npc in waiting) {
@@ -1440,7 +1748,7 @@ object Game {
         facePlayer(npc)
         if (npc.timer < SORRY_SECONDS) return
         if (phase != Phase.PLAYING) return leaveGrumpy(npc)
-        if (npcs.count { it.alive && it.role == Role.CHASING } >= MAX_GRUDGES) {
+        if (grudges >= MAX_GRUDGES) {
             lose("PUBLIC ENEMY! Four chasers is three too many.")
             return
         }
@@ -1465,7 +1773,10 @@ object Game {
             emit(Sound.RANT, npc)
         }
         npc.photo -= dt
-        if (npc.photo <= 0f && d < 1f) {
+        // Characters with a signature move use it when they catch you; the rest just swat.
+        val hasMove = npc.kind != Kind.DAD && npc.kind.attack != Attack.RANT
+        if (hasMove && npc.photo <= 0f && d < MOVE_RANGE && !indoors() && npcs.none { it.alive && it.role == Role.FOLLOWER }) return startMove(npc)
+        if (!hasMove && !dashing && npc.photo <= 0f && d < 1f && !indoors()) {
             npc.photo = 3f
             if (carrying) splash(SWAT_COST.toFloat())
             emit(Sound.THWACK, npc)
@@ -1494,6 +1805,21 @@ object Game {
         }
         val (ox, oz) = Obstacles.pushOut(npc.x, npc.z, 0.35f)
         if (sq(ox - npc.x) + sq(oz - npc.z) > 0.0004f) blameThing(npc, "the street furniture", 50)
+    }
+
+    /** Inside a shop: nobody can get at you. */
+    private fun indoors() = Stores.at(playerX, playerZ) != null
+
+    private fun startMove(npc: Npc) {
+        npc.chased = npc.timer
+        npc.role = Role.FOLLOWER
+        npc.slot = 0
+        npc.side = if (Random.nextBoolean()) 1f else -1f
+        npc.markX = playerX
+        npc.markZ = playerZ
+        setAct(npc, Act.WARN)
+        emit(Sound.WARN, npc)
+        say(npc.kind.warn)
     }
 
     private fun seatNear(x: Float, z: Float) = CityMap.benches.any { sq(it.first - x) + sq(it.second - z) < 1.8f * 1.8f } ||
@@ -1641,11 +1967,12 @@ object Game {
                         continue
                     }
                 }
-                if (d2 > 0.36f || d2 < 1e-6f || a.airborne || b.airborne) continue
+                val apart = ((a.kind.radius + b.kind.radius) * 0.67f).coerceAtLeast(0.6f)
+                if (d2 > apart * apart || d2 < 1e-6f || a.airborne || b.airborne) continue
                 val d = sqrt(d2)
                 val strangers = a.role == Role.PASSERBY && b.role == Role.PASSERBY && a.kind != Kind.DAD && b.kind != Kind.DAD
                 if (strangers && a.clashCooldown <= 0f && b.clashCooldown <= 0f && a.dazed <= 0f && b.dazed <= 0f) clash(a, b, dx / d, dz / d)
-                val push = (0.6f - d) * 0.5f
+                val push = (apart - d) * 0.5f
                 a.x -= dx / d * push
                 a.z -= dz / d * push
                 b.x += dx / d * push
@@ -1675,7 +2002,7 @@ object Game {
             val dx = c.x - playerX
             val dz = c.z - playerZ
             val d2 = dx * dx + dz * dz
-            if (phase == Phase.PLAYING && d2 < CHAIR_REACH * CHAIR_REACH) {
+            if (phase == Phase.PLAYING && !dashing && d2 < CHAIR_REACH * CHAIR_REACH) {
                 val d = sqrt(d2).coerceAtLeast(1e-3f)
                 c.vx = dx / d * 2.4f
                 c.vz = dz / d * 2.4f
@@ -1710,6 +2037,13 @@ object Game {
         npc.vx = dx / d * 2.6f
         npc.vz = dz / d * 2.6f
         npc.boing = 1f
+        if (wrapped) {
+            wrapped = false
+            fling(npc, npc.vx, npc.vz, 3f)
+            emit(Sound.BOING, npc)
+            say("POP! The bubble wrap took that one.")
+            return
+        }
         bumps++
         if (carrying) splash(level.item.bumpCost.toFloat())
         emit(Sound.BOING, npc)
@@ -1800,7 +2134,7 @@ object Game {
 
     /** A follower you are facing, or else a stranger right in front of you. */
     private fun pickBowTarget(): Npc? {
-        npcs.filter { it.alive && ((it.role == Role.FOLLOWER && it.act != Act.ARRIVE) || it.role == Role.TIRED) && angleTo(it) < FACING_DEG }
+        npcs.filter { it.alive && ((!level.blame && it.role == Role.FOLLOWER && it.act != Act.ARRIVE) || it.role == Role.TIRED) && angleTo(it) < FACING_DEG }
             .minByOrNull { angleTo(it) }?.let { return it }
         return npcs.filter { it.alive && it.role == Role.PASSERBY && distToPlayer(it) < 5f && angleTo(it) < FLIRT_FACING_DEG }
             .minByOrNull { angleTo(it) }
@@ -1845,7 +2179,7 @@ object Game {
         message = text
     }
 
-    private fun say(text: String) {
+    fun say(text: String) {
         message = text
         lastQuipTime = clock
     }

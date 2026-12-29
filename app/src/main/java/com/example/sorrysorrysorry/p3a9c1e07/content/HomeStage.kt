@@ -1,5 +1,18 @@
 package com.example.sorrysorrysorry.p3a9c1e07.content
 
+import com.pico.spatial.core.ecs.resource.ShapeResource
+import com.pico.spatial.core.ecs.resource.PhysicsMaterialResource
+import com.pico.spatial.core.ecs.InteractableComponent
+import com.pico.spatial.core.ecs.CollisionComponent
+import android.os.SystemClock
+import com.pico.spatial.ui.platform.LengthUnit
+import com.pico.spatial.ui.platform.LocalPhysicalLengthConverter
+import com.pico.spatial.ui.foundation.gesture.TargetEntity
+import com.pico.spatial.ui.foundation.gesture.detectSpatialDragGesture
+import com.pico.spatial.ui.foundation.gesture.detectSpatialTapGesture
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.input.pointer.pointerInput
 import android.util.Log
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -52,6 +65,7 @@ import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.sign
+import kotlin.math.sqrt
 import kotlin.math.sin
 import kotlin.random.Random
 import kotlinx.coroutines.isActive
@@ -63,6 +77,9 @@ private const val STORY_PAUSE = 5f
 private const val WALK_SPEED = 1.5f // smooth walking, m/s
 private const val SNEAK_SPEED = 0.45f // fraction of walking speed while ducked
 private const val TELEPORT_DISTANCE = 2.5f
+private const val DASH_SPEED = 9f // metres per second
+private const val DASH_SECONDS = 0.28f
+private const val DASH_COOLDOWN = 2f
 
 /** All 3D things of the game. Built once, then moved every frame. */
 private class GameScene {
@@ -76,12 +93,15 @@ private class GameScene {
     val menu = Mover()
     private val views = ArrayList<NpcView>()
     private lateinit var bubble: RantBubble
+    private lateinit var pickups: PickupArt
     private val venueRoots = ArrayList<Entity>()
     private val ring = Mover()
     private val arm = Mover()
     private lateinit var boba: BobaCup
     private lateinit var sky: Sky
     private lateinit var audio: Audio
+    lateinit var pocket: PocketStage
+        private set
     private lateinit var comfort: Comfort
     private lateinit var city: City
     private lateinit var house: House
@@ -129,17 +149,112 @@ private class GameScene {
             yield()
         }
         audio = Audio(street.entity, root)
+        pocket = PocketStage(audio, menu)
+        root.addChild(pocket.board.entity)
         Menus.click = { audio.playFlat("click", 0.5f) }
         yield()
         for (npc in Game.npcs) {
             views.add(NpcView(street.entity, npc.kind, audio.makeVoice()))
             yield()
         }
+        makeGrabbable()
+        carry = Carry(street.entity)
         bubble = RantBubble(street.entity)
         boba = BobaCup(root, street.entity)
+        pickups = PickupArt(street.entity)
         buildPalm()
         buildBlockers()
         comfort = Comfort(root, street.entity)
+    }
+
+    // ---------- Grab and throw ----------
+
+    private lateinit var carry: Carry
+    private var lastStreetX = 0f
+    private var lastStreetZ = 0f
+    private var heldX = 0f
+    private var heldZ = 0f
+    /** Where the held person has been lately (time ms, x, z): how fast you were moving at let-go. */
+    private val swing = ArrayDeque<Triple<Long, Float, Float>>()
+
+    /** Entities you can pinch (or click) on the street: one per person. */
+    private fun makeGrabbable() {
+        for (view in views) {
+            view.root.entity.components.set(
+                CollisionComponent(
+                    collisionShape = listOf(ShapeResource.createBox(Vector3(0.8f, 1.9f, 0.8f)).offsetByTranslation(Vector3(0f, 0.95f, 0f))),
+                    physicsMaterial = PhysicsMaterialResource(),
+                ),
+            )
+            view.root.entity.components.set(InteractableComponent())
+        }
+    }
+
+    /** [dx], [dy], [dz] are how far the pinch (or mouse) moved since last time, in stage metres. */
+    fun dragPerson(target: Entity, dx: Float, dy: Float, dz: Float) {
+        if (Settings.isPc) {
+            // A click that wobbled: still a click.
+            dragged = target
+            return
+        }
+        if (Game.held == null) {
+            val i = views.indexOfFirst { it.root.entity == target }
+            if (i < 0 || !Game.grab(Game.npcs[i])) return
+            heldX = Game.npcs[i].x
+            heldZ = Game.npcs[i].z
+            swing.clear()
+        }
+        // A mouse only moves up and down the screen, so on PC up means away from you.
+        val f = tracking.headForward
+        val flat = sqrt(f.x * f.x + f.z * f.z).coerceAtLeast(1e-3f)
+        val push = if (Settings.isPc) dy else 0f
+        val move = rig.dirToStreet(Vector3(dx + f.x / flat * push, 0f, dz + f.z / flat * push))
+        // The further off they are, the more ground the same hand movement covers.
+        val reach = sqrt((heldX - Game.playerX) * (heldX - Game.playerX) + (heldZ - Game.playerZ) * (heldZ - Game.playerZ)).coerceIn(2f, 4f) / 2f
+        heldX += move.x * reach
+        heldZ += move.z * reach
+        Game.carry(heldX, heldZ)
+        val now = SystemClock.uptimeMillis()
+        swing.addLast(Triple(now, heldX, heldZ))
+        while (swing.size > 2 && now - swing.first().first > SWING_MS) swing.removeFirst()
+    }
+
+    /** One click (or a quick pinch) flings someone away from you. */
+    fun flick(target: Entity) {
+        val i = views.indexOfFirst { it.root.entity == target }
+        if (Settings.isPc) {
+            // On PC: lift them overhead, then click again to throw.
+            carry.click(Game.npcs.getOrNull(i), target)
+            return
+        }
+        if (i < 0 || !Game.grab(Game.npcs[i])) return
+        val dx = Game.npcs[i].x - Game.playerX
+        val dz = Game.npcs[i].z - Game.playerZ
+        val d = sqrt(dx * dx + dz * dz).coerceAtLeast(0.1f)
+        Game.release(dx / d * TAP_THROW, dz / d * TAP_THROW)
+    }
+
+    private var dragged: Entity? = null
+
+    fun letGo() {
+        dragged?.let {
+            dragged = null
+            flick(it)
+            return
+        }
+        if (Game.held == null) return
+        val first = swing.firstOrNull()
+        val last = swing.lastOrNull()
+        var vx = 0f
+        var vz = 0f
+        // Pausing before you let go means you meant to put them down.
+        if (first != null && last != null && SystemClock.uptimeMillis() - last.first < SWING_MS) {
+            val seconds = ((last.first - first.first) / 1000f).coerceAtLeast(0.05f)
+            vx = (last.second - first.second) / seconds * THROW_POWER
+            vz = (last.third - first.third) / seconds * THROW_POWER
+        }
+        Game.release(vx, vz)
+        swing.clear()
     }
 
     // ---------- Every frame ----------
@@ -150,18 +265,31 @@ private class GameScene {
         tracking.update(dt, calibrate)
         if (calibrate) rig.reset(Game.level.startX, Game.level.startZ, Game.level.faceSouth) // each run starts at the level's start
         if (tracking.consumeConfirm()) Menus.confirm()
-        if (tracking.consumePause()) Game.togglePause()
+        if (tracking.consumePause()) {
+            if (Menus.pocket) Menus.pocket = false else Game.togglePause()
+        }
+        if (Menus.pocket) {
+            updatePocket(dt, time)
+            return
+        }
+        if (!anchor.entity.enabled) {
+            pocket.close()
+            anchor.entity.enabled = true
+        }
 
         val home = tracking.home
         // The ground moves with gravity/crouch limits and jumps, so you always stand on the street.
         val groundY = tracking.floorY + tracking.groundOffset + tracking.crouch - tracking.jumpY - Game.launchHeight(Settings.isPc)
         if (Game.flying && !wasFlying && !Settings.isPc) comfort.blink()
         wasFlying = Game.flying
-        anchorPos = if (home == null) Vector3(0f, groundY, 0f) else Vector3(home.x, groundY, home.z)
+        // On PC only the keys move you: keep the street under the camera wherever the emulator puts it.
+        val pinned = if (Settings.isPc) tracking.head else null
+        val spot = pinned ?: home
+        anchorPos = if (spot == null) Vector3(0f, groundY, 0f) else Vector3(spot.x, groundY, spot.z)
         anchor.pose(anchorPos, null, null)
 
         val input = tracking.input
-        val headLocal = Vector3(input.headLocalX, 0f, input.headLocalZ)
+        val headLocal = if (pinned != null) Vector3(0f, 0f, 0f) else Vector3(input.headLocalX, 0f, input.headLocalZ)
         val moving = travel(dt, headLocal)
         // Whatever threw you also carries you along the street.
         val (kx, kz) = Game.motion(if (Game.flying && Settings.isPc) dt * 0.45f else dt, Settings.isPc)
@@ -169,7 +297,9 @@ private class GameScene {
             rig.move(Vector3(kx, 0f, kz))
             rig.keepInside(headLocal, props = !Game.flying)
         }
-        street.pose(rig.offset, rig.rotation, null)
+        val ahead = tracking.headForward
+        val aheadOnStreet = rig.dirToStreet(ahead)
+        street.pose(rig.offset + carry.boom(ahead.x, ahead.z, aheadOnStreet.x, aheadOnStreet.z), rig.rotation, null)
         // The game thinks in street space: where you stand and look on the street.
         val onStreet = rig.toStreet(headLocal)
         val look = rig.dirToStreet(tracking.headForward)
@@ -183,6 +313,15 @@ private class GameScene {
         if (Game.phase == Phase.COUNTDOWN && seenPhase != Phase.COUNTDOWN) boba.clear()
         seenPhase = Game.phase
 
+        if (Game.phase == Phase.PLAYING && Settings.isPc) {
+            carry.update(dt, time, look.x, look.z, onStreet.x - lastStreetX, onStreet.z - lastStreetZ, Game.launchHeight(true).coerceAtLeast(tracking.jumpY), Game.carrying)
+        } else {
+            carry.reset()
+        }
+        lastStreetX = onStreet.x
+        lastStreetZ = onStreet.z
+        boba.setVisible(carry.view < 0.25f)
+
         val eye = input.headHeight
         for ((i, npc) in Game.npcs.withIndex()) views[i].update(npc, time, i, Game.playerX, Game.playerZ, eye)
         val scene = Game.level.scene
@@ -192,6 +331,7 @@ private class GameScene {
         venueRoots.forEachIndexed { i, e -> if (e.enabled != (i == venue?.ordinal)) e.enabled = i == venue?.ordinal }
         houseRoot?.let { if (it.enabled != (scene == Scene.HOUSE)) it.enabled = scene == Scene.HOUSE }
         city.update(time)
+        pickups.update(time)
         house.chairs.update()
         sky.setVisible(!inside)
         sky.setTime(Game.level.sky)
@@ -205,6 +345,22 @@ private class GameScene {
         updateSound(dt)
         comfort.update(dt, Settings.vignette && !Settings.isPc, moving, headOrDefault(), tracking.headRotation)
         updatePanels(dt)
+        HudState.publish(tracking)
+    }
+
+    /** Pocket Chaos: the street is put away and your real room shows round the table. */
+    private fun updatePocket(dt: Float, time: Float) {
+        if (anchor.entity.enabled) {
+            anchor.entity.enabled = false
+            hud.entity.enabled = false
+            controls.entity.enabled = false
+            menu.entity.enabled = true
+            sky.setVisible(false)
+            boba.hide()
+            pocket.open(headOrDefault(), tracking.headForward)
+        }
+        audio.updateMusic(0, false)
+        pocket.update(dt, time)
         HudState.publish(tracking)
     }
 
@@ -222,6 +378,11 @@ private class GameScene {
         if (Game.phase != Phase.PLAYING || Game.paused) {
             teleportTarget = null
             comfort.aim(null, null)
+            KeyInput.consumeDash() // don't save up a press from a menu
+            dashLeft = 0f
+            Game.dashing = false
+            walkX = 0f
+            walkZ = 0f
             return false
         }
         val pc = Settings.isPc
@@ -229,10 +390,39 @@ private class GameScene {
         val f = rig.dirToStreet(tracking.headForward)
         var moving = false
 
-        if (pc || Settings.movement == Movement.SMOOTH) {
-            if (input.moveX != 0f || input.moveY != 0f) {
-                val speed = WALK_SPEED * (if (Game.sneaking) SNEAK_SPEED else 1f) * dt
-                rig.move(Vector3((f.x * input.moveY - f.z * input.moveX) * speed, 0f, (f.z * input.moveY + f.x * input.moveX) * speed))
+        // Dash: a short burst the way you're walking, or the way you're looking if standing still.
+        dashWait -= dt
+        if (KeyInput.consumeDash() && dashWait <= 0f) {
+            val sx = if (input.moveX == 0f && input.moveY == 0f) 0f else input.moveX
+            val sy = if (input.moveX == 0f && input.moveY == 0f) 1f else input.moveY
+            val dx = f.x * sy - f.z * sx
+            val dz = f.z * sy + f.x * sx
+            val len = sqrt(dx * dx + dz * dz).coerceAtLeast(1e-3f)
+            dashX = dx / len
+            dashZ = dz / len
+            dashLeft = DASH_SECONDS
+            dashWait = if (Game.sneakers > 0f) DASH_COOLDOWN / 2f else DASH_COOLDOWN
+            audio.playFlat("swish", 0.8f)
+        }
+        Game.dashing = dashLeft > 0f
+        // A long frame mustn't turn into a leap.
+        val step = minOf(dt, 1f / 30f)
+        if (dashLeft > 0f) {
+            val far = DASH_SPEED * minOf(step, dashLeft)
+            dashLeft -= step
+            glide(dashX * far, dashZ * far, headLocal)
+            moving = true
+        } else if (pc || Settings.movement == Movement.SMOOTH) {
+            // Ease in and out of walking; no dead stops or jerks.
+            val speed = WALK_SPEED * (if (Game.sneaking) SNEAK_SPEED else 1f) * (if (Game.sneakers > 0f) 1.6f else 1f)
+            val len = sqrt(input.moveX * input.moveX + input.moveY * input.moveY).coerceAtLeast(1f)
+            val wantX = (f.x * input.moveY - f.z * input.moveX) / len * speed
+            val wantZ = (f.z * input.moveY + f.x * input.moveX) / len * speed
+            val ease = 1f - exp(-12f * step)
+            walkX += (wantX - walkX) * ease
+            walkZ += (wantZ - walkZ) * ease
+            if (walkX * walkX + walkZ * walkZ > 0.0025f) {
+                glide(walkX * step, walkZ * step, headLocal)
                 moving = true
             }
         } else {
@@ -265,6 +455,22 @@ private class GameScene {
         }
         rig.keepInside(headLocal)
         return moving && !pc
+    }
+
+    private var dashLeft = 0f
+    private var dashWait = 0f
+    private var dashX = 0f
+    private var dashZ = 0f
+    private var walkX = 0f
+    private var walkZ = 0f
+
+    /** Moves in small steps, so you slide along walls instead of jumping through or off them. */
+    private fun glide(dx: Float, dz: Float, headLocal: Vector3) {
+        val steps = (sqrt(dx * dx + dz * dz) / 0.08f).toInt() + 1
+        for (i in 0 until steps) {
+            rig.move(Vector3(dx / steps, 0f, dz / steps))
+            rig.keepInside(headLocal)
+        }
     }
 
     // ---------- STOP palm and story run ----------
@@ -409,7 +615,9 @@ private class GameScene {
         val inMenu = Menus.screen != Screen.NONE
         val playing = Game.phase == Phase.PLAYING || Game.phase == Phase.COUNTDOWN
         if (hud.entity.enabled != (playing && !inMenu)) hud.entity.enabled = playing && !inMenu
-        if (controls.entity.enabled != (playing && !inMenu)) controls.entity.enabled = playing && !inMenu
+        // The row of buttons would sit right across your back in third person.
+        val buttons = playing && !inMenu && carry.view < 0.25f
+        if (controls.entity.enabled != buttons) controls.entity.enabled = buttons
         if (menu.entity.enabled != inMenu) menu.entity.enabled = inMenu
         hud.pose(hudPos, Quat(Y_AXIS, hudYaw), Vector3(0.5f, 0.5f, 0.5f))
         controls.pose(Vector3(head.x + fx * 0.75f, head.y - 0.35f, head.z + fz * 0.75f), Quat(Y_AXIS, hudYaw), Vector3(0.58f, 0.58f, 0.58f))
@@ -457,7 +665,38 @@ fun HomeStage() {
         }
     }
 
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val converter = LocalPhysicalLengthConverter.current
+
     SpatialView(
+        // One click flings a person.
+        Modifier.pointerInput(Unit) {
+            detectSpatialTapGesture(context, TargetEntity.any()) { value ->
+                if (!Menus.pocket) value.targetEntity?.let { scene?.flick(it) }
+            }
+        }
+        // Pinch (or click) and drag a person: on the street to throw them, or in Pocket Chaos.
+        .pointerInput(Unit) {
+            detectSpatialDragGesture(
+                context,
+                onDragEnd = {
+                    scene?.letGo()
+                    scene?.pocket?.drop()
+                },
+                onDragCancel = {
+                    scene?.letGo()
+                    scene?.pocket?.drop()
+                },
+            ) { value ->
+                val target = value.targetEntity ?: return@detectSpatialDragGesture
+                fun metres(px: Float) = converter.dpToLength(with(density) { px.toDp() }, LengthUnit.Meters)
+                val dx = metres(value.dragAmount.x)
+                val dy = -metres(value.dragAmount.y)
+                val dz = metres(value.dragAmount.z)
+                if (Menus.pocket) scene?.pocket?.drag(target, dx, dy, dz) else scene?.dragPerson(target, dx, dy, dz)
+            }
+        },
         attachments = {
             AttachmentPanel("hud") { PicoTheme { HudPanel() } }
             AttachmentPanel("controls") { PicoTheme { ControlsPanel() } }
@@ -551,8 +790,13 @@ private fun ControlsPanel() {
             Button(onClick = { KeyInput.dip(0.6f) }) { Text(if (Game.level.blame) "Sorry! (B)" else "Bow (B)", fontSize = 36.sp) }
             Button(onClick = { KeyInput.dip(1.4f) }) { Text("Duck (Shift)", fontSize = 36.sp) }
             Button(onClick = { KeyInput.palm(1.2f) }) { Text("Stop (F)", fontSize = 36.sp) }
+            Button(onClick = { KeyInput.requestDash() }) { Text("Dash (V)", fontSize = 36.sp) }
         }
         Button(onClick = { Game.togglePause() }) { Text("Pause (Esc)", fontSize = 36.sp) }
         Button(onClick = { Menus.play() }) { Text("Restart (R)", fontSize = 36.sp) }
     }
 }
+
+private const val TAP_THROW = 8f
+private const val SWING_MS = 180L
+private const val THROW_POWER = 2f

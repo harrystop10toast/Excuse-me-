@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.sorrysorrysorry.p3a9c1e07.game.ControlMode
 import com.example.sorrysorrysorry.p3a9c1e07.game.Game
+import com.example.sorrysorrysorry.p3a9c1e07.game.Pocket
 import com.example.sorrysorrysorry.p3a9c1e07.game.Item
 import com.example.sorrysorrysorry.p3a9c1e07.game.Level
 import com.example.sorrysorrysorry.p3a9c1e07.game.Levels
@@ -32,7 +33,7 @@ import com.pico.spatial.ui.design.Button
 import com.pico.spatial.ui.design.Text
 
 /** Which menu is up, if any. The game phase decides most of it; Settings opens on top. */
-enum class Screen { NONE, SAFETY, TITLE, LEVELS, BRIEFING, SETTINGS, PAUSE, RESULTS }
+enum class Screen { NONE, SAFETY, TITLE, LEVELS, BRIEFING, SETTINGS, PAUSE, RESULTS, POCKET }
 
 /** Menu state shared with the scene (which places the panel) and the app (Quit). */
 object Menus {
@@ -42,6 +43,8 @@ object Menus {
     var briefing by mutableStateOf<Level?>(null)
     /** The safety notice is shown once each launch. */
     var safetySeen by mutableStateOf(false)
+    /** The table-top Pocket Chaos mode is on. */
+    var pocket by mutableStateOf(false)
 
     /** Playing levels 1 to 3 back to back. */
     var story = false
@@ -55,6 +58,7 @@ object Menus {
     val screen: Screen
         get() = when {
             !safetySeen -> Screen.SAFETY
+            pocket -> Screen.POCKET
             settingsOpen -> Screen.SETTINGS
             briefing != null -> Screen.BRIEFING
             // While you're flying, enjoy the flight.
@@ -121,7 +125,7 @@ fun MenuPanel() {
     Column(
         modifier = Modifier
             .gameKeys()
-            .size(1400.dp, 1400.dp)
+            .size(1400.dp, if (Menus.screen == Screen.POCKET) 700.dp else 1400.dp)
             .background(PANEL, RoundedCornerShape(64.dp))
             .padding(48.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -135,6 +139,7 @@ fun MenuPanel() {
             Screen.SETTINGS -> SettingsScreen()
             Screen.PAUSE -> PauseScreen()
             Screen.RESULTS -> ResultsScreen()
+            Screen.POCKET -> PocketScreen()
             Screen.NONE -> {}
         }
     }
@@ -161,6 +166,7 @@ private fun TitleScreen() {
     Text("You're late, carrying boba, and the whole street holds grudges.", fontSize = 36.sp, color = SOFT, textAlign = TextAlign.Center)
     Text(controlsHint(), fontSize = 24.sp, color = GOLD, textAlign = TextAlign.Center)
     Spacer(Modifier.height(12.dp))
+    MenuButton("Pocket Chaos (new)") { Menus.pocket = true }
     MenuButton("Story run") {
         Menus.story = true
         Menus.startLevel(Levels.byNumber(1))
@@ -180,9 +186,9 @@ private fun modeName(): String = when (Settings.controlMode) {
 
 /** What your body (or keyboard) does, in the current mode. */
 fun controlsHint(): String = if (Settings.isPc) {
-    "PC controls: WASD walk · mouse look · B ${if (Game.level.blame) "sorry" else "bow"} · Shift duck · Space jump · F stop · Esc pause"
+    "PC controls: WASD walk · mouse look · B ${if (Game.level.blame) "sorry" else "bow"} · Shift duck · Space jump · V dash · click a person to lift them, click again to throw · F stop · Esc pause · walk into open shops (gold marker) for goodies"
 } else {
-    "VR: bow to apologise · duck · raise your left hand to STOP · keep the cup steady · left stick teleports"
+    "VR: bow to apologise · duck · raise your left hand to STOP · keep the cup steady · left stick teleports · B button dashes · pinch a person and swing to throw"
 }
 
 @Composable
@@ -318,4 +324,19 @@ private fun ResultsScreen() {
     if (won && next != null) MenuButton("Next: level ${next.number}") { Menus.startLevel(next) }
     MenuButton("Try again") { Menus.play() }
     MenuButton("Main menu") { Menus.toTitle() }
+}
+
+/** Behind the Pocket Chaos table: the goal, the latest outburst and three buttons. */
+@Composable
+private fun PocketScreen() {
+    Text("POCKET CHAOS ${Pocket.puzzle + 1}/${Pocket.puzzles.size}", fontSize = 56.sp, color = GOLD, textAlign = TextAlign.Center)
+    Text(Pocket.puzzles[Pocket.puzzle].goal, fontSize = 40.sp, color = SOFT, textAlign = TextAlign.Center)
+    val result = Pocket.result
+    if (result != null) Text(if (result) "NAILED IT!" else "Not quite.", fontSize = 56.sp, color = if (result) GOLD else PINK)
+    Text(Pocket.message, fontSize = 32.sp, color = PINK, textAlign = TextAlign.Center)
+    Text("Bumped people blame their closest neighbour, never straight back.", fontSize = 26.sp, color = SOFT, textAlign = TextAlign.Center)
+    Spacer(Modifier.height(12.dp))
+    MenuButton("Try again") { Pocket.reset() }
+    MenuButton(if (result == true) "Next puzzle" else "Skip puzzle") { Pocket.nextPuzzle() }
+    MenuButton("Back to title") { Menus.pocket = false }
 }

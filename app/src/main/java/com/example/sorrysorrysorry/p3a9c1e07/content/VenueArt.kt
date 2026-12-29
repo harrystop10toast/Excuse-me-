@@ -1,6 +1,7 @@
 package com.example.sorrysorrysorry.p3a9c1e07.content
 
 import com.example.sorrysorrysorry.p3a9c1e07.game.Obstacles
+import com.example.sorrysorrysorry.p3a9c1e07.game.Stores
 import com.example.sorrysorrysorry.p3a9c1e07.game.Venue
 import com.pico.spatial.core.ecs.Entity
 import com.pico.spatial.core.math.Color4
@@ -31,6 +32,7 @@ internal class VenueArt(private val venue: Venue) {
     private val rnd = Random(venue.ordinal * 97 + 13)
 
     suspend fun build(parent: Entity) {
+        baker.clearShops = true
         when (venue) {
             Venue.PARK -> park()
             Venue.FAIR -> fair()
@@ -41,6 +43,8 @@ internal class VenueArt(private val venue: Venue) {
             Venue.NIGHT_MARKET -> nightMarket()
         }
         yield()
+        baker.clearShops = false
+        for (store in Stores.all) if (store.x > Venue.EDGE && Venue.at(store.x) == venue) StoreArt(store, baker).build(parent)
         baker.bake(parent)
     }
 

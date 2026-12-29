@@ -15,6 +15,7 @@ import com.pico.spatial.core.math.Quat
 import com.pico.spatial.core.math.Vector3
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -122,6 +123,8 @@ internal class NpcView(parent: Entity, private val kind: Kind, val voice: Entity
     private var lastX = 0f
     private var lastZ = 0f
     private var stride = 0f
+    private var travelled = 0f
+    private var shownYaw = 0f
     private var shownPose = Float.NaN
     private val face: FaceParts
     private val hats = ArrayList<Entity>()
@@ -246,7 +249,9 @@ internal class NpcView(parent: Entity, private val kind: Kind, val voice: Entity
         lastZ = npc.z
         val walking = moved > 0.004f && moved < 1f
         stride += ((if (walking) 1f else 0f) - stride) * 0.25f
-        val phase = time * (if (npc.style == Style.JOGGER) 13f else 7f) + index
+        // Steps follow the ground covered, so feet don't skate when slow or shuffle when fast.
+        if (walking) travelled += moved
+        val phase = travelled * 4.6f + index
         val swing = sin(phase) * 0.6f * stride
         val airborne = npc.airborne
         val arguing = npc.role == Role.BRAWL || npc.argue > 0f || npc.role == Role.OFFENDED
@@ -370,10 +375,10 @@ internal class NpcView(parent: Entity, private val kind: Kind, val voice: Entity
             face.show(npc.face)
             shownFace = npc.face
         }
-        val flags = (if (npc.showHalo) 1 else 0) or (if (npc.showWarning) 2 else 0) or (if (npc.showHeart) 4 else 0)
+        val flags = (if (npc.showHalo) 1 else 0) or (if (npc.showWarning && !npc.held) 2 else 0) or (if (npc.showHeart) 4 else 0)
         if (flags != shownFlags) {
             halo.entity.enabled = npc.showHalo
-            warning.entity.enabled = npc.showWarning
+            warning.entity.enabled = npc.showWarning && !npc.held
             heart.entity.enabled = npc.showHeart
             shownFlags = flags
         }
@@ -392,14 +397,17 @@ internal class NpcView(parent: Entity, private val kind: Kind, val voice: Entity
         if (npc.kind == Kind.GRANDMA && npc.act == Act.WARN && npc.role == Role.FOLLOWER) lean = 0.12f * sin(time * 40f)
         // Thrown people tumble head over heels, then lie where they land until the stars stop.
         val down = !npc.airborne && npc.dazed > 0f && npc.airY == 0f && npc.role == Role.PASSERBY && npc.kind != Kind.GRANDMA
-        val pitch = if (npc.airborne) time * 11f + index else if (down) -(PI / 2).toFloat() * (npc.dazed / 0.5f).coerceAtMost(1f) else 0f
-        val rotation = Quat(Y_AXIS, npc.yaw) * Quat(X_AXIS, pitch) * Quat(Z_AXIS, if (pitch != 0f) 0f else lean)
+        val pitch = if (npc.held) -(PI / 2).toFloat() * (npc.airY / 1.9f).coerceIn(0f, 1f) else if (npc.airborne) time * 11f + index else if (down) -(PI / 2).toFloat() * (npc.dazed / 0.5f).coerceAtMost(1f) else 0f
+        // Turn on the spot over a few frames instead of snapping round.
+        val turn = atan2(sin(npc.yaw - shownYaw), cos(npc.yaw - shownYaw))
+        shownYaw = if (abs(turn) > 2.8f || npc.airborne) npc.yaw else shownYaw + turn * 0.18f
+        val rotation = Quat(Y_AXIS, shownYaw) * Quat(X_AXIS, pitch) * Quat(Z_AXIS, if (pitch != 0f) 0f else lean)
         // Boing: squash and stretch around the feet that settles.
         val b = npc.boing
         val sitting = npc.role == Role.TIRED && npc.kind == Kind.GRANDMA
         val s = (1f + 0.35f * b * sin(b * 18f)) * if (sitting) 0.7f else 1f
         val sideScale = 1f / sqrt(s.coerceAtLeast(0.3f))
-        val lift = if (npc.airborne) npc.airY + 0.4f else if (down) 0.25f else hop
+        val lift = if (npc.held || npc.thrown) npc.airY else if (npc.airborne) npc.airY + 0.4f else if (down) 0.25f else hop
         // The mascot honks, then spins.
         val spin = if (kind == Kind.MASCOT && npc.photo > 0f && npc.photo < 1.2f) Quat(Y_AXIS, (1.2f - npc.photo) / 1.2f * 4f * PI.toFloat()) else null
         val size = when (kind) {
@@ -409,7 +417,9 @@ internal class NpcView(parent: Entity, private val kind: Kind, val voice: Entity
             Kind.MIME -> 1.15f
             else -> 1f
         }
-        root.pose(Vector3(npc.x, lift, npc.z), if (spin != null) spin * rotation else rotation, Vector3(sideScale * size, s * size, sideScale * size))
+        // Carried flat: the middle of them, not their feet, sits over the carrier.
+        val half = if (npc.held) height * 0.5f * (npc.airY / 1.9f).coerceIn(0f, 1f) else 0f
+        root.pose(Vector3(npc.x + sin(shownYaw) * half, lift, npc.z + cos(shownYaw) * half), if (spin != null) spin * rotation else rotation, Vector3(sideScale * size, s * size, sideScale * size))
 
         moveLimbs(npc, time, index)
         face.blink(time + index * 1.37f, if (kind == Kind.GRANDMA) 1.15f else body.eyeY)

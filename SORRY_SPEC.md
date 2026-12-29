@@ -131,13 +131,24 @@ And literally just make it funny for a peak project for a casual game
 - Endless runs round the town with everyone, 5% faster every 20 seconds, and keeps a best score.
 - Testing switch: `Progress.UNLOCK_ALL` in `game/Levels.kt` opens every level. Set it to false before submitting.
 
-### Trial: pass the blame (Level 2 only, 23 Dec 2026)
+### Walk-in shops (23 Dec 2026)
+
+- Levels 2 and 3 and Endless have three shops in town; Levels 4 to 10 have three each; Level 1 has two pickups lying around the house.
+- Walk up to the item to take it: Top-up (+35% of your load), Sorry Sweets (everyone angry forgives you), Quick Kicks (1.6x speed and faster dash for 15 s), Bubble Wrap (next bump is free).
+- People can't follow you in. Layout is in `game/Stores.kt`.
+
+### Movement and your dash (23 Dec 2026)
+
+- People look ahead and steer round furniture and each other, ease up to speed, turn smoothly, and collide at their real width.
+- YOU can dash (V on PC, right controller B in VR): about 2.5 m, every 2 s. People in the way are flung aside (+20) with no spill or grudge; a mascot is too big to shift.
+
+### Pass the blame (all levels and Endless, 23 Dec 2026)
 
 - On a bump you have 1.5 s to say sorry (B on PC, a quick nod in VR). In time: they grumble and leave.
-- Too slow: they chase you and swat. Lead them into another person, a car or street furniture and they blame that instead.
+- Too slow: they chase you. When they catch you, commuters and Dad swat; everyone else does their signature move, then resumes the chase. Lead them into another person, a car or street furniture and they blame that instead.
 - Passers-by who wander into an argument join it (x3 street brawl and up), for more points.
 - Grandma sits down at any seat. A bow to a worn-out chaser is an optional bonus.
-- Turned on by `blame = true` in `game/Levels.kt`. The other levels still use the grudge and bow rules.
+- On by default (`blame` in `game/Levels.kt`).
 
 
 ### Harder crowds (23 Dec 2026)

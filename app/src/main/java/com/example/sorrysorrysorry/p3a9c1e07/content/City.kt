@@ -6,6 +6,8 @@ import com.example.sorrysorrysorry.p3a9c1e07.game.Game
 import com.example.sorrysorrysorry.p3a9c1e07.game.Obstacles
 import com.example.sorrysorrysorry.p3a9c1e07.game.Phase
 import com.example.sorrysorrysorry.p3a9c1e07.game.Scene
+import com.example.sorrysorrysorry.p3a9c1e07.game.Store
+import com.example.sorrysorrysorry.p3a9c1e07.game.Stores
 import com.example.sorrysorrysorry.p3a9c1e07.game.Traffic
 import com.pico.spatial.core.ecs.Entity
 import com.pico.spatial.core.ecs.ModelComponent
@@ -138,13 +140,48 @@ internal class City(private val street: Entity, private val overlay: Entity) {
             val h = if (outer) 8.5f + rnd.nextFloat() * 6f else 6.5f + rnd.nextFloat() * 6.5f
             val home = lot.x0 > 0f && lot.x0 < 10f && lot.z0 > 0f && x < 14f
             val colour = if (home) 5 else rnd.nextInt(PALETTE.size)
-            buildBuilding(x, z, sx, sz, h, PALETTE[colour], rnd)
-            decorate(lot, x, z, sx, sz, h)
+            val shops = Stores.all.filter { abs(it.wx(0f, 1.8f) - x) < sx / 2f && abs(it.wz(0f, 1.8f) - z) < sz / 2f }
+            if (shops.isNotEmpty()) buildShopBlock(x, z, sx, sz, h, PALETTE[colour], shops)
+            else {
+                buildBuilding(x, z, sx, sz, h, PALETTE[colour], rnd)
+                decorate(lot, x, z, sx, sz, h)
+            }
         }
         // Your doormat.
         if (lot.x0 > 0f && lot.x0 < 10f && lot.z0 > 0f) {
             baker.box(lot.x0 - 0.5f, 0.015f, 10.5f, 0.8f, 0.02f, 1.3f, Color4(0.8f, 0.3f, 0.35f, 1f))
         }
+    }
+
+    /** A building with walk-in shops at street level: everything around them, and the floors above. */
+    private fun buildShopBlock(x: Float, z: Float, sx: Float, sz: Float, h: Float, colour: Color4, shops: List<Store>) {
+        val rooms = shops.map { it.rect(-Store.WIDTH / 2f, Store.WIDTH / 2f, 0f, Store.DEPTH) }
+        val xs = (listOf(x - sx / 2f, x + sx / 2f) + rooms.flatMap { listOf(it.x0, it.x1) }).map { it.coerceIn(x - sx / 2f, x + sx / 2f) }.distinct().sorted()
+        val zs = (listOf(z - sz / 2f, z + sz / 2f) + rooms.flatMap { listOf(it.z0, it.z1) }).map { it.coerceIn(z - sz / 2f, z + sz / 2f) }.distinct().sorted()
+        for ((x0, x1) in xs.zipWithNext()) for ((z0, z1) in zs.zipWithNext()) {
+            val mx = (x0 + x1) / 2f
+            val mz = (z0 + z1) / 2f
+            if (rooms.any { mx > it.x0 && mx < it.x1 && mz > it.z0 && mz < it.z1 }) continue
+            baker.box(mx, 1.5f, mz, x1 - x0, 3f, z1 - z0, colour.adjustBrightness(0.9f))
+        }
+        baker.box(x, (3f + h) / 2f, z, sx, h - 3f, sz, colour)
+        baker.box(x, h + 0.15f, z, sx + 0.3f, 0.3f, sz + 0.3f, ROOF)
+        // Windows upstairs.
+        var y = 4.2f
+        while (y < h - 1f) {
+            var k = -sz / 2f + 1.4f
+            while (k < sz / 2f - 1f) {
+                baker.box(x - sx / 2f - 0.02f, y, z + k, 0.06f, 1.2f, 1f, Color4(0.62f, 0.82f, 0.95f, 1f))
+                k += 2.6f
+            }
+            var j = -sx / 2f + 1.4f
+            while (j < sx / 2f - 1f) {
+                baker.box(x + j, y, z + sz / 2f + 0.02f, 1f, 1.2f, 0.06f, Color4(0.62f, 0.82f, 0.95f, 1f))
+                j += 2.6f
+            }
+            y += 2.4f
+        }
+        for (s in shops) StoreArt(s, baker).build(street)
     }
 
     /** Shopfronts on every wall of this building that faces a road or the market. */
@@ -462,6 +499,8 @@ internal class City(private val street: Entity, private val overlay: Entity) {
         e.entity.addChild(solid(box(0.45f, 0.08f, 1.8f), Color4(0.95f, 0.75f, 0.2f, 1f), 0.3f, 0.45f, 0f).entity)
         e.moveTo(x, 0f, z)
         street.addChild(e.entity)
+        Obstacles.line(x + 0.6f, z - 1.1f, x + 0.6f, z + 1.1f, 0.15f)
+        Obstacles.circle(x - 1.4f, z + 1.6f, 0.1f)
     }
 
     // ---------- Cars ----------

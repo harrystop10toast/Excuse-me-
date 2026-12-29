@@ -64,8 +64,8 @@ class Level(
     /** At most this many grudges for the third star. */
     val starGrudges: Int = 1,
     val endless: Boolean = false,
-    /** Trial rules: blurt sorry as you bump; miss it and get them to blame someone else. */
-    val blame: Boolean = false,
+    /** Pass the blame: blurt sorry as you bump; miss it and get them to blame someone else. */
+    val blame: Boolean = true,
     val scene: Scene = Scene.TOWN,
     val sky: Sky = Sky.DAY,
     /** Reckless drivers tear through now and then. */
@@ -92,10 +92,10 @@ object Levels {
             ),
             population = 0, cars = 0, walkSpeed = 0.55f,
             intro = "You overslept! Follow the green arrow to the front door. Don't bump Sleepy Dad.",
-            tip = "Walk into someone and they hold a grudge. When their halo turns green, look at them and bow.",
+            tip = "Bump someone? Say sorry FAST (B or nod). Too slow and they chase you: lead them into the furniture.",
         ),
         Level(
-            2, "Home to the bus stop", Item.BOBA, playable = true, blame = true,
+            2, "Home to the bus stop", Item.BOBA, playable = true,
             startX = 5f, startZ = 10f,
             checkpoints = listOf(
                 Checkpoint("Corner shop", 5f, -25f),

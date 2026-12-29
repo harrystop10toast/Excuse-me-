@@ -33,6 +33,13 @@ object KeyInput {
 
     @Volatile private var jumpRequested = false
     @Volatile private var dipUntil = 0L
+    @Volatile private var dashRequested = false
+
+    fun requestDash() {
+        dashRequested = true
+    }
+
+    fun consumeDash(): Boolean = dashRequested.also { dashRequested = false }
 
     fun requestJump() {
         jumpRequested = true

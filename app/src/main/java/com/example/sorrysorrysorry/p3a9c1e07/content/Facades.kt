@@ -437,20 +437,21 @@ internal class Facades(private val street: Entity, private val baker: Baker) {
         e.pose(w.p(u, 2.94f, 0.17f), Quat(Y_AXIS, w.yaw), null)
         street.addChild(e.entity)
     }
-
-    private fun letters(text: String): Bitmap {
-        val bmp = Bitmap.createBitmap(640, 84, Bitmap.Config.ARGB_8888)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        paint.color = Color.rgb(255, 248, 232)
-        paint.textAlign = Paint.Align.CENTER
-        paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        paint.textSize = 66f
-        val wide = paint.measureText(text)
-        if (wide > 620f) paint.textSize = 66f * 620f / wide
-        Canvas(bmp).drawText(text, 320f, 65f, paint)
-        return bmp
-    }
 }
+
+internal fun letters(text: String): Bitmap {
+    val bmp = Bitmap.createBitmap(640, 84, Bitmap.Config.ARGB_8888)
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    paint.color = Color.rgb(255, 248, 232)
+    paint.textAlign = Paint.Align.CENTER
+    paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    paint.textSize = 66f
+    val wide = paint.measureText(text)
+    if (wide > 620f) paint.textSize = 66f * 620f / wide
+    Canvas(bmp).drawText(text, 320f, 65f, paint)
+    return bmp
+}
+
 
 /** A café chair: its own entity (it can be knocked about). Meshes shared between all chairs. */
 internal class ChairModel {
