@@ -244,7 +244,7 @@ object Progress {
     }
 
     /** While the game is being tested every level is open. Set to false before submitting. */
-    private const val UNLOCK_ALL = true
+    private const val UNLOCK_ALL = false
 
     var best by mutableIntStateOf(0)
         private set
