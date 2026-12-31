@@ -33,11 +33,19 @@ private val materialCache = HashMap<Color4, UnlitMaterial>()
 private fun cachedMesh(key: String, make: () -> MeshResource): MeshResource = meshCache.getOrPut(key, make)
 
 /** A shared opaque material. Never change it after creation: use [uniqueMaterial] for that. */
-internal fun material(color: Color4): UnlitMaterial = materialCache.getOrPut(color) { uniqueMaterial(color) }
+internal fun material(color: Color4): UnlitMaterial = materialCache.getOrPut(color) {
+    uniqueMaterial(color).also { if (color !in Light.glows) Light.register(it, color, Side.FLAT) }
+}
 
 /** A material of its own, safe to recolour or reconfigure. */
 internal fun uniqueMaterial(color: Color4): UnlitMaterial =
     UnlitMaterial.create(BlendingMode.OPAQUE).apply { setBaseColor(color) }
+
+private val shadowMaterial by lazy { glass(Color4(0.05f, 0.04f, 0.1f, 1f), 0.26f) }
+
+/** A flat soft oval on the ground, [rx] by [rz], for things that move. */
+internal fun softShadow(rx: Float, rz: Float): Entity =
+    shaped(cylinder(0.004f, 1f), shadowMaterial, Vector3(0f, 0.022f, 0f), null, Vector3(rx, 1f, rz)).entity
 
 internal fun sphere(r: Float) = cachedMesh("s$r") { MeshResource.createSphere(r) }
 internal fun cylinder(h: Float, r: Float) = cachedMesh("cy$h,$r") { MeshResource.createCylinder(h, r) }

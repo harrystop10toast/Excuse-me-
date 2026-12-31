@@ -10,7 +10,7 @@ import androidx.compose.runtime.setValue
 /** Where a level takes place. */
 enum class Scene { HOUSE, TOWN, VENUE }
 
-enum class Sky { DAY, SUNSET, NIGHT }
+enum class Sky { MORNING, DAY, GOLDEN, SUNSET, NIGHT }
 
 /**
  * What you carry. A bump costs [bumpCost]. It drains while tilted past [tiltLimit] degrees or moved
@@ -96,7 +96,7 @@ object Levels {
         ),
         Level(
             2, "Home to the bus stop", Item.BOBA, playable = true,
-            startX = 5f, startZ = 10f,
+            startX = 5f, startZ = 10f, sky = Sky.MORNING,
             checkpoints = listOf(
                 Checkpoint("Corner shop", 5f, -25f),
                 Checkpoint("Park gate", -15f, -35.5f),
@@ -145,7 +145,7 @@ object Levels {
             tip = "Ducking makes your balloons spread out wide, so duck only when you must.",
         ),
         Level(
-            6, "School gate to library", Item.BOOKS, playable = true, scene = Scene.VENUE, venue = Venue.SCHOOL,
+            6, "School gate to library", Item.BOOKS, playable = true, scene = Scene.VENUE, venue = Venue.SCHOOL, sky = Sky.GOLDEN,
             startX = Venue.SCHOOL.x, startZ = 1f, walkSpeed = 1.3f, population = 24, cars = 0,
             cast = listOf(Kind.SKATER, Kind.INFLUENCER),
             checkpoints = listOf(
@@ -157,7 +157,7 @@ object Levels {
             tip = "Keep the stack level or it slides.",
         ),
         Level(
-            7, "Pet shop to flat", Item.FISH, playable = true, scene = Scene.VENUE, venue = Venue.PET_STREET,
+            7, "Pet shop to flat", Item.FISH, playable = true, scene = Scene.VENUE, venue = Venue.PET_STREET, sky = Sky.SUNSET,
             startX = Venue.PET_STREET.x, startZ = 1f, walkSpeed = 1.35f, population = 27, cars = 0,
             cast = listOf(Kind.GYM),
             checkpoints = listOf(
@@ -211,7 +211,7 @@ object Levels {
 
     /** Unlocked after Level 10: everyone at once, faster every 20 s, until you lose. */
     val endless = Level(
-        11, "Endless", Item.BOBA, playable = true, endless = true,
+        11, "Endless", Item.BOBA, playable = true, endless = true, sky = Sky.GOLDEN,
         startX = 5f, startZ = 10f, walkSpeed = 1.3f, population = 32, cars = 10, maniacs = true,
         cast = Kind.entries.filter { it != Kind.COMMUTER && it != Kind.DAD && it != Kind.MUM },
         checkpoints = listOf(

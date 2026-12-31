@@ -130,6 +130,8 @@ internal class NpcView(parent: Entity, private val kind: Kind, val voice: Entity
     private val hats = ArrayList<Entity>()
     private var phone: Entity? = null
     private val halo = Mover()
+    /** On the ground under them, whatever they are doing above it. */
+    private val shadow = Mover().also { it.entity.addChild(softShadow(body.radius * 1.5f, body.radius * 1.5f)) }
     private val warning = Mover()
     private val heart = Mover()
     private val heldBag = Mover()
@@ -229,7 +231,9 @@ internal class NpcView(parent: Entity, private val kind: Kind, val voice: Entity
         heart.entity.addChild(shaped(cone(0.14f, 0.115f), material(BLUSH), Vector3(0f, -0.06f, 0f), Quat(Z_AXIS, PI.toFloat()), null).entity)
         e.addChild(heart.entity)
         parent.addChild(e)
+        parent.addChild(shadow.entity)
         root.moveTo(0f, -50f, 0f)
+        shadow.moveTo(0f, -50f, 0f)
     }
 
     private fun dressUp(f: Figure) {
@@ -344,6 +348,7 @@ internal class NpcView(parent: Entity, private val kind: Kind, val voice: Entity
         if (!npc.alive) {
             if (shownFlags != -2) {
                 root.moveTo(0f, -50f, 0f) // parked underground
+                shadow.moveTo(0f, -50f, 0f)
                 swingBag.entity.enabled = false
                 shownFlags = -2
             }
@@ -419,6 +424,9 @@ internal class NpcView(parent: Entity, private val kind: Kind, val voice: Entity
         }
         // Carried flat: the middle of them, not their feet, sits over the carrier.
         val half = if (npc.held) height * 0.5f * (npc.airY / 1.9f).coerceIn(0f, 1f) else 0f
+        // The higher they go, the smaller their shadow.
+        val spread = size * (1f - 0.25f * lift.coerceIn(0f, 2f))
+        shadow.pose(Vector3(npc.x, 0.022f, npc.z), null, Vector3(spread, 1f, spread))
         root.pose(Vector3(npc.x + sin(shownYaw) * half, lift, npc.z + cos(shownYaw) * half), if (spin != null) spin * rotation else rotation, Vector3(sideScale * size, s * size, sideScale * size))
 
         moveLimbs(npc, time, index)

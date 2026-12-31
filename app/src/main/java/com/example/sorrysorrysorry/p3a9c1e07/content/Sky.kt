@@ -25,6 +25,14 @@ private val DAY = listOf(
     Color4(0.33f, 0.62f, 0.98f, 1f), Color4(0.47f, 0.73f, 1f, 1f), Color4(0.66f, 0.84f, 1f, 1f),
     Color4(0.86f, 0.92f, 1f, 1f), Color4(1f, 0.9f, 0.78f, 1f),
 )
+private val MORNING = listOf(
+    Color4(0.45f, 0.6f, 0.93f, 1f), Color4(0.62f, 0.72f, 0.96f, 1f), Color4(0.82f, 0.8f, 0.95f, 1f),
+    Color4(1f, 0.82f, 0.85f, 1f), Color4(1f, 0.86f, 0.7f, 1f),
+)
+private val GOLDEN = listOf(
+    Color4(0.36f, 0.52f, 0.86f, 1f), Color4(0.55f, 0.66f, 0.9f, 1f), Color4(0.82f, 0.78f, 0.8f, 1f),
+    Color4(1f, 0.82f, 0.58f, 1f), Color4(1f, 0.85f, 0.45f, 1f),
+)
 private val SUNSET = listOf(
     Color4(0.33f, 0.28f, 0.6f, 1f), Color4(0.58f, 0.36f, 0.66f, 1f), Color4(0.91f, 0.46f, 0.55f, 1f),
     Color4(1f, 0.6f, 0.4f, 1f), Color4(1f, 0.8f, 0.42f, 1f),
@@ -140,7 +148,9 @@ internal class Sky(parent: Entity) {
         if (time == shown) return
         shown = time
         val colours = when (time) {
+            Time.MORNING -> MORNING
             Time.DAY -> DAY
+            Time.GOLDEN -> GOLDEN
             Time.SUNSET -> SUNSET
             Time.NIGHT -> NIGHT
         }

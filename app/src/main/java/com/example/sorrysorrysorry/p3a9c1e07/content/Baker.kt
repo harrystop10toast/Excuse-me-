@@ -27,8 +27,10 @@ import kotlin.math.sqrt
 import kotlinx.coroutines.yield
 
 private const val CELL = 30f // metres: geometry is merged per cell so off-screen blocks can be culled
-private const val SWATCHES = 512 // colours in the palette strip
+private const val SWATCHES = 1024 // colours in the palette strip
 private const val SWATCH_PX = 4
+private val WHITE_TINT = Color4(1f, 1f, 1f, 1f)
+private val GLOW_HAZE = Color4(1f, 0.74f, 0.32f, 1f)
 
 /**
  * Welds thousands of small static shapes into one mesh per town cell, so the street can have real
@@ -39,13 +41,15 @@ private const val SWATCH_PX = 4
 internal class Baker {
     var clearShops = false
 
-    private class Bucket(val shadow: Boolean) {
+    private enum class Part { LIT, SHADE, GLOW, SHADOW, HALO }
+
+    private class Bucket(val part: Part) {
         val pos = ArrayList<Vector3>()
         val idx = ArrayList<Int>()
         val uv = ArrayList<Vector2>()
     }
 
-    private val buckets = HashMap<Triple<Boolean, Int, Int>, Bucket>()
+    private val buckets = HashMap<Triple<Part, Int, Int>, Bucket>()
     private val swatchOf = HashMap<Color4, Int>()
     private val swatches = ArrayList<Color4>()
 
@@ -74,8 +78,10 @@ internal class Baker {
         return if (k == 1f) c else Color4(c.red * k, c.green * k, c.blue * k, 1f)
     }
 
-    private fun bucket(shadow: Boolean, x: Float, z: Float): Bucket =
-        buckets.getOrPut(Triple(shadow, floor(x / CELL).toInt(), floor(z / CELL).toInt())) { Bucket(shadow) }
+    private fun bucket(part: Part, x: Float, z: Float): Bucket =
+        buckets.getOrPut(Triple(part, floor(x / CELL).toInt(), floor(z / CELL).toInt())) { Bucket(part) }
+
+    private var haloing = false
 
     /** A triangle whose front faces away from ([ox], [oy], [oz]) direction given by the normal hint. */
     fun tri(a: Vector3, b: Vector3, c: Vector3, color: Color4, hx: Float, hy: Float, hz: Float) {
@@ -91,8 +97,11 @@ internal class Baker {
         val ny = uz * vx - ux * vz
         val nz = ux * vy - uy * vx
         val flip = nx * hx + ny * hy + nz * hz < 0f
-        val bk = bucket(false, a.x, a.z)
-        val uv = swatch(shade(color, hx, hy, hz))
+        val glow = color in Light.glows
+        val facing = (hx * lx + hy * ly + hz * lz) / sqrt(hx * hx + hy * hy + hz * hz).coerceAtLeast(1e-6f)
+        val part = if (haloing) Part.HALO else if (glow) Part.GLOW else if (facing > 0.3f) Part.LIT else Part.SHADE
+        val bk = bucket(part, a.x, a.z)
+        val uv = swatch(if (glow || haloing) color else shade(color, hx, hy, hz))
         repeat(3) { bk.uv.add(uv) }
         val s = bk.pos.size
         bk.pos.add(a)
@@ -173,7 +182,7 @@ internal class Baker {
         for (i in 0 until 12) {
             val a0 = 2f * PI.toFloat() * i / 12
             val a1 = 2f * PI.toFloat() * (i + 1) / 12
-            val bk = bucket(true, cx, cz)
+            val bk = bucket(Part.SHADOW, cx, cz)
             val s = bk.pos.size
             bk.pos.add(c)
             bk.pos.add(Vector3(cx + cos(a1) * rx, 0.015f, cz + sin(a1) * rz))
@@ -182,6 +191,19 @@ internal class Baker {
             bk.idx.add(s + 1)
             bk.idx.add(s + 2)
         }
+    }
+
+    /** The soft light round a lamp or lantern, with a pool on the ground under it if [pool]. Shows from dusk. */
+    fun halo(cx: Float, cy: Float, cz: Float, r: Float, pool: Boolean = true) {
+        haloing = true
+        blob(cx, cy, cz, r, GLOW_HAZE, rings = 4, sides = 8)
+        if (pool) for (i in 0 until 12) {
+            val a0 = 2f * PI.toFloat() * i / 12
+            val a1 = 2f * PI.toFloat() * (i + 1) / 12
+            fun p(a: Float) = Vector3(cx + cos(a) * r * 2.4f, 0.03f, cz + sin(a) * r * 2.4f)
+            tri(Vector3(cx, 0.03f, cz), p(a0), p(a1), GLOW_HAZE, 0f, 1f, 0f)
+        }
+        haloing = false
     }
 
     /**
@@ -227,7 +249,7 @@ internal class Baker {
         val idx = ArrayList<Int>()
         val uv = ArrayList<Vector2>()
         for (b in buckets.values) {
-            if (b.shadow) continue
+            if (b.part == Part.SHADOW || b.part == Part.HALO) continue
             val start = pos.size
             pos.addAll(b.pos)
             uv.addAll(b.uv)
@@ -249,6 +271,7 @@ internal class Baker {
             halfExtent = Vector3((maxX - minX) / 2f, (maxY - minY) / 2f, (maxZ - minZ) / 2f),
         )
         val material = paletteMaterial()
+        Light.register(material, WHITE_TINT, Side.FLAT)
         val mesh = MeshResource.createWithMeshModel(MeshModel(positions = pos, triangleIndices = idx, uv0 = uv), bounds, name)
         buckets.clear()
         return mesh to material
@@ -257,7 +280,10 @@ internal class Baker {
     /** Turns every bucket into one mesh entity under [parent]. */
     suspend fun bake(parent: Entity) {
         var n = 0
-        val solid = paletteMaterial()
+        val lit = paletteMaterial().also { Light.register(it, WHITE_TINT, Side.LIT) }
+        val shaded = paletteMaterial().also { Light.register(it, WHITE_TINT, Side.SHADE) }
+        val glowing = paletteMaterial()
+        val haze = glass(GLOW_HAZE, 0.16f)
         val shade = glass(Color4(0.05f, 0.04f, 0.1f, 1f), 0.22f)
         for (b in buckets.values) {
             var minX = Float.MAX_VALUE
@@ -275,9 +301,16 @@ internal class Baker {
                 center = Vector3((minX + maxX) / 2f, (minY + maxY) / 2f, (minZ + maxZ) / 2f),
                 halfExtent = Vector3((maxX - minX) / 2f, (maxY - minY) / 2f, (maxZ - minZ) / 2f),
             )
-            val model = MeshModel(positions = b.pos, triangleIndices = b.idx, uv0 = if (b.shadow) null else b.uv)
+            val model = MeshModel(positions = b.pos, triangleIndices = b.idx, uv0 = if (b.part == Part.SHADOW || b.part == Part.HALO) null else b.uv)
             val e = Entity()
-            e.components.set(ModelComponent(MeshResource.createWithMeshModel(model, bounds, "town${n++}"), if (b.shadow) shade else solid))
+            e.components.set(ModelComponent(MeshResource.createWithMeshModel(model, bounds, "town${n++}"), when (b.part) {
+                Part.LIT -> lit
+                Part.SHADE -> shaded
+                Part.GLOW -> glowing
+                Part.SHADOW -> shade
+                Part.HALO -> haze
+            }))
+            if (b.part == Part.HALO) Light.halo(e)
             parent.addChild(e)
             yield()
         }

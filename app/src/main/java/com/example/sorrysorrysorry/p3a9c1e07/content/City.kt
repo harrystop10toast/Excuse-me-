@@ -378,6 +378,7 @@ internal class City(private val street: Entity, private val overlay: Entity) {
                 baker.box(x, y, z, 0.62f, 0.03f, 0.03f, IRON, bottom = true)
                 if (i % 4 == 2) {
                     baker.blob(x, y - 0.3f, z, 0.17f, Color4(1f, 0.78f, 0.35f, 1f), squash = 1.25f)
+                    baker.halo(x, y - 0.3f, z, 0.36f, pool = false)
                     baker.box(x, y - 0.08f, z, 0.06f, 0.1f, 0.06f, IRON, bottom = true)
                 } else {
                     val c = flags[i % flags.size]
@@ -441,6 +442,7 @@ internal class City(private val street: Entity, private val overlay: Entity) {
         baker.cylinder(x, 0f, z, 0.3f, 0.14f, IRON, topRadius = 0.09f)
         baker.cylinder(x, 0.3f, z, 2.9f, 0.05f, IRON)
         baker.cylinder(x, 3.2f, z, 0.28f, 0.11f, Color4(1f, 0.93f, 0.66f, 1f), topRadius = 0.17f, sides = 8)
+        baker.halo(x, 3.34f, z, 0.5f)
         baker.cylinder(x, 3.48f, z, 0.14f, 0.24f, IRON, topRadius = 0f, sides = 8)
         Obstacles.circle(x, z, 0.14f)
     }
@@ -526,6 +528,7 @@ internal class City(private val street: Entity, private val overlay: Entity) {
                 }
             }
             smoke.add(puffs)
+            e.addChild(softShadow(1.25f, 2.4f))
             car.moveTo(0f, -50f, 0f)
             street.addChild(e)
             carViews.add(car to body)

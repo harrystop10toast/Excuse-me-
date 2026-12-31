@@ -119,6 +119,7 @@ internal class VenueArt(private val venue: Venue) {
     private fun lamp(x: Float, z: Float, c: Color4 = GLOW) {
         post(x, 0f, z, 3f, 0.06f, METALWORK)
         ball(x, 3.15f, z, 0.22f, c)
+        baker.halo(cx + x, 3.15f, z, 0.55f)
         solidAt(x, z, 0.15f)
     }
 
@@ -437,6 +438,7 @@ internal class VenueArt(private val venue: Venue) {
             while (x <= w) {
                 val y = 3.3f - 0.35f * sin((x + w) / (2f * w) * PI.toFloat())
                 ball(x, y, z - 3.5f, 0.2f, if (k % 2 == 0) rgb(0xFF6B4A) else GLOW, 1.25f)
+                baker.halo(cx + x, y, z - 3.5f, 0.42f, pool = k % 3 == 1)
                 block(x, y + 0.34f, z - 3.5f, 1.2f, 0.02f, 0.02f, METALWORK)
                 x += 1.2f
                 k++

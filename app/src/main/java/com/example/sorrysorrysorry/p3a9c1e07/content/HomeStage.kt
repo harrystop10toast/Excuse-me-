@@ -335,6 +335,8 @@ private class GameScene {
         house.chairs.update()
         sky.setVisible(!inside)
         sky.setTime(Game.level.sky)
+        // Indoors keeps its own even lighting.
+        Light.set(if (inside) com.example.sorrysorrysorry.p3a9c1e07.game.Sky.DAY else Game.level.sky)
         sky.update(time, headOrDefault())
         updateBubble()
         updateBlocker(time)
@@ -356,6 +358,7 @@ private class GameScene {
             controls.entity.enabled = false
             menu.entity.enabled = true
             sky.setVisible(false)
+            Light.set(com.example.sorrysorrysorry.p3a9c1e07.game.Sky.DAY)
             boba.hide()
             pocket.open(headOrDefault(), tracking.headForward)
         }
